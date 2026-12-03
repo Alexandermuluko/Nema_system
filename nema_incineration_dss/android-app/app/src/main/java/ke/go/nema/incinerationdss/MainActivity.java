@@ -22,7 +22,7 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
-    private static final String APP_HOST = "nemaincinerationdss.vercel.app";
+    private static final String APP_HOST = "nema-system.vercel.app";
     private static final String START_URL = "https://" + APP_HOST + "/";
 
     private WebView webView;
