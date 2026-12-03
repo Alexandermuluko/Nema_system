@@ -3,8 +3,30 @@
 {% block content %}
 <div class="stepbar"><b>8</b> Visualization / Charts</div>
 <div class="panel">
-<div class="tabs"><span class="selected">{{ target|default:"Parameter" }}</span><span>Emissions</span><span>Oxygen</span><span>Fuel</span><span>Trends</span></div>
-{% for chart_url in chart_urls %}<img class="chart" src="{{ chart_url }}" alt="Prediction chart {{ forloop.counter }}">{% empty %}<div class="empty">No evaluation chart is available for this prediction.</div>{% endfor %}
+<nav class="tabs" role="tablist" aria-label="Visualization categories">
+  <a role="tab" aria-selected="{% if active_view == 'parameter' %}true{% else %}false{% endif %}" class="{% if active_view == 'parameter' %}selected{% endif %}" href="?view=parameter">{{ target_label|default:target|default:"Parameter" }}</a>
+  <a role="tab" aria-selected="{% if active_view == 'emissions' %}true{% else %}false{% endif %}" class="{% if active_view == 'emissions' %}selected{% endif %}" href="?view=emissions">Emissions</a>
+  <a role="tab" aria-selected="{% if active_view == 'oxygen' %}true{% else %}false{% endif %}" class="{% if active_view == 'oxygen' %}selected{% endif %}" href="?view=oxygen">Oxygen</a>
+  <a role="tab" aria-selected="{% if active_view == 'fuel' %}true{% else %}false{% endif %}" class="{% if active_view == 'fuel' %}selected{% endif %}" href="?view=fuel">Fuel</a>
+  <a role="tab" aria-selected="{% if active_view == 'trends' %}true{% else %}false{% endif %}" class="{% if active_view == 'trends' %}selected{% endif %}" href="?view=trends">Trends</a>
+</nav>
+{% if active_view == "parameter" %}
+  {% for chart_url in parameter_chart_urls %}<img class="chart" src="{{ chart_url }}" alt="Target parameter chart {{ forloop.counter }}">{% empty %}<div class="empty">No parameter chart is available for this prediction.</div>{% endfor %}
+{% elif active_view == "emissions" %}
+  {% if emission_chart_url %}
+    <h2>Historical emissions-tag data</h2>
+    <p class="note">Available source columns: {{ emission_tags|join:", " }}. Showing the latest 2,000 records. Units and the meaning of the “a” suffix have not been verified.</p>
+    <img class="chart" src="{{ emission_chart_url }}" alt="Historical emission-tag measurements">
+  {% else %}
+    <div class="empty">No numeric emission-tag columns are available in this dataset.</div>
+  {% endif %}
+{% elif active_view == "oxygen" %}
+  <div class="empty">No dataset column has been verified as oxygen concentration. Obtain the plant tag dictionary before assigning an oxygen tag.</div>
+{% elif active_view == "fuel" %}
+  <div class="empty">No dataset column has been verified as fuel consumption. Obtain the plant tag dictionary before assigning a fuel tag.</div>
+{% elif active_view == "trends" %}
+  {% if trend_chart_url %}<h2>{{ target_label|default:target }} ({{ target }}): holdout actual vs forecast</h2><img class="chart" src="{{ trend_chart_url }}" alt="Actual and forecast trend for {{ target }}">{% else %}<div class="empty">No forecast trend is available for this prediction.</div>{% endif %}
+{% endif %}
 <div class="button-row"><a class="btn outline" href="{% url 'prediction_results' %}">Back to Results</a><a class="btn primary" href="{% url 'reports' %}">Generate Report →</a></div>
 </div>
 {% endblock %}

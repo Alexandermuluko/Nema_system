@@ -14,4 +14,4 @@ The uploaded source CSV contains a corrupted section beginning immediately after
 
 This is a data-integrity cleanup, not an invention of values. No missing measurements were imputed when creating the packaged CSV. The application's preprocessing pipeline may handle missing values if a future upload contains them.
 
-The process-tag meanings/units are not established by the proposal. The column mapping therefore remains configurable in config/column_mapping.json. Do not label a tag as furnace temperature, oxygen concentration, airflow, fuel consumption, etc. until the plant data dictionary/source documentation confirms the mapping.
+Process-tag definitions supplied by the data owner are recorded in config/column_mapping.json and SYSTEM_GUIDE.md. The dataset does not provide units, sensor locations, calibration details, or emission averaging basis; confirm these before academic or operational interpretation. The supplied definitions do not identify dedicated oxygen-concentration or fuel-consumption columns.

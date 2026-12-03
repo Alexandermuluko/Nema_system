@@ -31,8 +31,14 @@ from .forms import (
     UploadDatasetForm,
     PredictionSettingsForm,
     UserCreateForm,
+    column_display_label,
 )
-from .ml import read_dataset, clean_dataset, train_regressor, predict_one
+from .ml import (
+    read_dataset,
+    clean_dataset,
+    train_next_record_regressor,
+    predict_next_record,
+)
 from .models import (
     Dataset,
     MLModel,
@@ -47,6 +53,25 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+EMISSION_TAGS = ("aicsa_071", "co_a", "hcl_a", "hf_a", "nox_a", "so2_a")
+
+
+def visualization_error_safe(view_func):
+    def wrapped(*args, **kwargs):
+        try:
+            return view_func(*args, **kwargs)
+        except Exception:
+            logger.exception("Could not generate prediction visualization")
+            request = args[0] if args else None
+            if request is not None:
+                messages.error(
+                    request,
+                    "Visualization could not be generated. Please retry after checking prediction storage.",
+                )
+            return redirect("prediction_results")
+
+    return wrapped
+
 
 def save_chart(fig, prediction_id):
     buffer = io.BytesIO()
@@ -55,11 +80,119 @@ def save_chart(fig, prediction_id):
     finally:
         plt.close(fig)
     buffer.seek(0)
-    key = default_storage.save(
-        f"charts/prediction_{prediction_id}/{uuid.uuid4().hex}.png",
-        ContentFile(buffer.getvalue()),
+    try:
+        return default_storage.save(
+            f"charts/prediction_{prediction_id}/{uuid.uuid4().hex}.png",
+            ContentFile(buffer.getvalue()),
+        )
+    except Exception:
+        logger.exception("Could not save visualization chart")
+        return None
+
+
+def build_prediction_advice(predicted_value, latest_observed, metrics):
+    model_mae = metrics.get("MAE")
+    baseline_mae = metrics.get("persistence_baseline_MAE")
+    unreliable = (
+        metrics.get("R2") is not None and metrics["R2"] < 0
+    ) or (
+        model_mae is not None
+        and baseline_mae is not None
+        and model_mae >= baseline_mae
     )
-    return key
+
+    if latest_observed is None or predicted_value is None:
+        direction = (
+            "A latest observed value is unavailable, so forecast direction "
+            "cannot be compared."
+        )
+        decision = "VERIFY DATA"
+        action = (
+            "Do not use this forecast for monitoring until the latest observed "
+            "value and selected target column are verified."
+        )
+    elif predicted_value > latest_observed:
+        direction = (
+            "The forecast is above the latest observed value. Review the recent "
+            "measurements and trend."
+        )
+        if unreliable:
+            decision = "CAUTION - VERIFY"
+            action = (
+                "The forecast indicates an upward movement, but the model has not "
+                "demonstrably improved on the carry-forward baseline. Review the "
+                "raw trend and verify the measurement before acting."
+            )
+        else:
+            decision = "MONITOR UPWARD TREND"
+            action = (
+                "Review the forecasted increase, recent measurement trend, and "
+                "applicable plant data before making an operational or reporting decision."
+            )
+    elif predicted_value < latest_observed:
+        direction = (
+            "The forecast is below the latest observed value. Continue reviewing "
+            "the measurements and trend."
+        )
+        if unreliable:
+            decision = "CAUTION - VERIFY"
+            action = (
+                "The forecast indicates a downward movement, but the model has not "
+                "demonstrably improved on the carry-forward baseline. Review the "
+                "raw trend and verify the measurement before acting."
+            )
+        else:
+            decision = "MONITOR DOWNWARD TREND"
+            action = (
+                "Review the forecasted decrease, recent measurement trend, and "
+                "applicable plant data before making an operational or reporting decision."
+            )
+    else:
+        direction = (
+            "The forecast matches the latest observed value. Continue reviewing "
+            "the measurements and trend."
+        )
+        decision = "CONTINUE MONITORING"
+        action = (
+            "The forecast does not indicate a change from the latest observed "
+            "value. Continue routine monitoring and verify the next measurement."
+        )
+
+    if metrics.get("R2") is not None and metrics["R2"] < 0:
+        reliability = (
+            "The chronological holdout R² is below zero; treat this forecast "
+            "with caution."
+        )
+    elif model_mae is not None and baseline_mae is not None:
+        if model_mae < baseline_mae:
+            reliability = (
+                "The model had lower MAE than the carry-forward baseline on the "
+                "chronological holdout. This is evaluation evidence, not a "
+                "confidence score."
+            )
+        else:
+            reliability = (
+                "The model did not improve MAE over the carry-forward baseline "
+                "on the chronological holdout; treat this forecast with caution."
+            )
+    else:
+        reliability = (
+            "A carry-forward baseline is unavailable for this saved result; "
+            "the forecast has no calibrated confidence interval."
+        )
+
+    limitation = (
+        "No verified operating or regulatory thresholds are configured. This "
+        "comparison is not a compliance determination or an instruction to "
+        "change equipment settings."
+    )
+    return {
+        "direction": direction,
+        "reliability": reliability,
+        "limitation": limitation,
+        "decision": decision,
+        "action": action,
+    }
 
 
 def load_joblib_file(file_field):
@@ -480,7 +613,7 @@ def predict_settings(request):
             return redirect("prediction_results")
     else:
         form = PredictionSettingsForm(columns=numeric, initial={
-            "algorithm": "RANDOM_FOREST",
+            "algorithm": "LINEAR_REGRESSION",
             "target_column": numeric[0] if numeric else "",
             "feature_columns": numeric[1:6],
         })
@@ -505,22 +638,33 @@ def prediction_results(request):
             "dataset": dataset, "model": workflow.model, "prediction": prediction,
             "predicted": prediction.predicted_value, "actual": prediction.actual_value,
             "metrics": prediction.evaluation, "target": prediction.target_column,
+            "target_label": column_display_label(prediction.target_column),
             "algorithm": workflow.model.get_algorithm_display(),
+            "r2_percent": float(prediction.evaluation.get("R2") or 0) * 100,
+            "last_observed": prediction.evaluation.get("last_observed_value"),
+            "advice": build_prediction_advice(
+                prediction.predicted_value,
+                prediction.evaluation.get("last_observed_value"),
+                prediction.evaluation,
+            ),
         })
     df = read_dataset(dataset.file)
     try:
-        bundle, metrics, evaluation = train_regressor(
+        bundle, metrics, evaluation = train_next_record_regressor(
             df,
             settings_data["target"],
             settings_data["features"],
             settings_data["algorithm"],
         )
-        name = f"{settings_data['algorithm']} - {settings_data['target']}"
+        name = (
+            f"{settings_data['algorithm']} - {settings_data['target']} "
+            "(next record)"
+        )
         model = MLModel.objects.create(
             name=name,
             algorithm=settings_data["algorithm"],
             target_column=settings_data["target"],
-            feature_columns=settings_data["features"],
+            feature_columns=bundle["raw_features"],
             metrics=metrics,
             created_by=request.user,
         )
@@ -529,19 +673,18 @@ def prediction_results(request):
         joblib.dump(bundle, buf)
         model.model_file.save(f"model_{model.id}.joblib", ContentFile(buf.getvalue()), save=True)
 
-        # Predict the latest valid row.
+        # Forecast the next record from the latest observed row.
         cleaned = clean_dataset(df)
         latest = cleaned.iloc[-1].to_dict()
-        predicted = predict_one(bundle, latest)
-        actual = pd.to_numeric(pd.Series([latest.get(settings_data["target"])]), errors="coerce").iloc[0]
-        if pd.isna(actual):
-            actual = None
+        predicted = predict_next_record(bundle, latest)
+        last_observed = float(latest[settings_data["target"]])
+        metrics["last_observed_value"] = last_observed
         prediction_rows = evaluation.to_dict(orient="records")
         for row in prediction_rows:
             row["difference"] = float(row["actual"] - row["predicted"])
         prediction = Prediction.objects.create(
             dataset=dataset, model=model, target_column=settings_data["target"],
-            predicted_value=predicted, actual_value=actual, created_by=request.user,
+            predicted_value=predicted, actual_value=None, created_by=request.user,
             evaluation=metrics,
             prediction_rows=prediction_rows,
             processing_run=workflow.processing_run,
@@ -561,12 +704,18 @@ def prediction_results(request):
             "dataset": dataset,
             "model": model,
             "predicted": predicted,
-            "actual": actual,
+            "actual": None,
+            "last_observed": last_observed,
+            "target_label": column_display_label(settings_data["target"]),
             "metrics": metrics,
             "target": settings_data["target"],
+            "advice": build_prediction_advice(
+                predicted, last_observed, metrics
+            ),
             "algorithm": dict(MLModel.ALGORITHMS).get(settings_data["algorithm"], settings_data["algorithm"]),
             "prediction": prediction,
             "features": settings_data["features"],
+            "r2_percent": float(metrics.get("R2") or 0) * 100,
         }
         return render(request, "results.html", context)
     except Exception as exc:
@@ -575,6 +724,7 @@ def prediction_results(request):
 
 @officer_required
 @stage_required(4)
+@visualization_error_safe
 def visualize(request):
     workflow = get_workflow(request.user)
     prediction = workflow.prediction
@@ -583,31 +733,48 @@ def visualize(request):
         return redirect("prediction_results" if workflow.completed_stage >= 3 else "predict")
     evaluation = pd.DataFrame(prediction.prediction_rows)
     chart_urls = []
+    parameter_chart_urls = []
     chart_keys = []
-    source = clean_dataset(read_dataset(workflow.dataset.file))
-    target_values = pd.to_numeric(source[prediction.target_column], errors="coerce").dropna()
+    trend_chart_url = None
+    target_values = pd.to_numeric(
+        evaluation.get("actual", pd.Series(dtype=float)),
+        errors="coerce",
+    ).dropna()
     if not target_values.empty:
         fig, ax = plt.subplots(figsize=(9, 4))
         ax.hist(target_values, bins=30, color="#5b35c9", alpha=0.85)
-        ax.set_title(f"Observed distribution: {prediction.target_column}")
+        ax.set_title(
+            f"Observed test-window distribution: {prediction.target_column}"
+        )
         ax.set_xlabel(prediction.target_column)
         ax.set_ylabel("Record count")
         fig.tight_layout()
         chart_key = save_chart(fig, prediction.id)
-        chart_keys.append(chart_key)
-        chart_urls.append(default_storage.url(chart_key))
+        if chart_key:
+            chart_keys.append(chart_key)
+            try:
+                chart_url = default_storage.url(chart_key)
+                chart_urls.append(chart_url)
+                parameter_chart_urls.append(chart_url)
+            except Exception:
+                logger.exception("Could not create visualization chart URL")
     if not evaluation.empty and {"actual", "predicted"}.issubset(evaluation.columns):
         fig, ax = plt.subplots(figsize=(9, 4))
         ax.plot(evaluation.index, evaluation["actual"], label="Actual")
         ax.plot(evaluation.index, evaluation["predicted"], label="Predicted")
-        ax.set_title(f"{prediction.target_column} - Actual vs Predicted")
+        ax.set_title(f"{prediction.target_column} - Next-record Actual vs Forecast")
         ax.set_xlabel("Test record")
         ax.set_ylabel(prediction.target_column)
         ax.legend()
         fig.tight_layout()
         chart_key = save_chart(fig, prediction.id)
-        chart_keys.append(chart_key)
-        chart_urls.append(default_storage.url(chart_key))
+        if chart_key:
+            chart_keys.append(chart_key)
+            try:
+                trend_chart_url = default_storage.url(chart_key)
+                chart_urls.append(trend_chart_url)
+            except Exception:
+                logger.exception("Could not create visualization chart URL")
     if workflow.algorithm == "RANDOM_FOREST" and workflow.model.model_file:
         bundle = load_joblib_file(workflow.model.model_file)
         fitted_model = bundle["model"]
@@ -619,8 +786,57 @@ def visualize(request):
             ax.set_xlabel("Importance")
             fig.tight_layout()
             chart_key = save_chart(fig, prediction.id)
-            chart_keys.append(chart_key)
-            chart_urls.append(default_storage.url(chart_key))
+            if chart_key:
+                chart_keys.append(chart_key)
+                try:
+                    chart_url = default_storage.url(chart_key)
+                    chart_urls.append(chart_url)
+                    parameter_chart_urls.append(chart_url)
+                except Exception:
+                    logger.exception("Could not create visualization chart URL")
+    active_view = request.GET.get("view", "parameter")
+    if active_view not in {"parameter", "emissions", "oxygen", "fuel", "trends"}:
+        active_view = "parameter"
+    emission_chart_url = None
+    emission_tags = []
+    if active_view == "emissions":
+        source = read_dataset(workflow.dataset.file)
+        emission_tags = [
+            tag
+            for tag in EMISSION_TAGS
+            if tag in source.columns
+            and pd.to_numeric(source[tag], errors="coerce").notna().any()
+        ]
+        if emission_tags:
+            sample = source.tail(2000)
+            timestamps = (
+                pd.to_datetime(sample["record_time"], errors="coerce")
+                if "record_time" in sample.columns
+                else pd.Series(sample.index, index=sample.index)
+            )
+            fig, axes = plt.subplots(
+                len(emission_tags),
+                1,
+                figsize=(10, max(3, 2.5 * len(emission_tags))),
+                sharex=True,
+                squeeze=False,
+            )
+            for ax, tag in zip(axes[:, 0], emission_tags):
+                values = pd.to_numeric(sample[tag], errors="coerce")
+                ax.plot(timestamps, values, linewidth=0.8)
+                ax.set_title(f"{column_display_label(tag)} ({tag})")
+                ax.set_ylabel("Source value")
+                ax.grid(alpha=0.2)
+            axes[-1, 0].set_xlabel("Record time" if "record_time" in sample.columns else "Record index")
+            fig.suptitle("Historical emission-tag values (latest 2,000 records)")
+            fig.tight_layout()
+            chart_key = save_chart(fig, prediction.id)
+            if chart_key:
+                chart_keys.append(chart_key)
+                try:
+                    emission_chart_url = default_storage.url(chart_key)
+                except Exception:
+                    logger.exception("Could not create emission chart URL")
     visualization, _ = Visualization.objects.update_or_create(
         prediction=prediction,
         defaults={
@@ -647,7 +863,13 @@ def visualize(request):
         "model": workflow.model,
         "prediction": prediction,
         "chart_urls": chart_urls,
+        "parameter_chart_urls": parameter_chart_urls,
+        "trend_chart_url": trend_chart_url,
+        "active_view": active_view,
+        "emission_chart_url": emission_chart_url,
+        "emission_tags": emission_tags,
         "target": prediction.target_column,
+        "target_label": column_display_label(prediction.target_column),
     })
 
 @officer_required
@@ -686,9 +908,19 @@ def generate_report(request):
             "algorithm": model.get_algorithm_display(),
             "features": model.feature_columns,
             "target": model.target_column if model else None,
-            "metrics": model.metrics if model else {},
+            "prediction_mode": prediction.evaluation.get(
+                "prediction_mode", "same_record"
+            ),
+            "metrics": prediction.evaluation,
             "predicted": prediction.predicted_value,
             "actual": prediction.actual_value,
+            "last_observed": prediction.evaluation.get("last_observed_value"),
+            "prediction_mode": prediction.evaluation.get(
+                "prediction_mode", "same_record"
+            ),
+            "forecast_horizon_records": prediction.evaluation.get(
+                "forecast_horizon_records"
+            ),
             "prediction_rows": prediction.prediction_rows,
             "visualizations": workflow.visualization.chart_files,
             "system": "NEMA Incineration ML Decision Support System",
@@ -733,15 +965,27 @@ def download_pdf(request, report_id):
         f"Model: {report.content.get('algorithm', '-')}",
         f"Target: {report.content.get('target', '-')}",
         f"Input features: {', '.join(report.content.get('features', []))}",
+        f"Forecast horizon: next {report.content.get('forecast_horizon_records', 1)} record(s)",
         f"Original records: {report.content.get('preprocessing', {}).get('original_records', '-')}",
         f"Duplicates removed: {report.content.get('preprocessing', {}).get('duplicates_removed', '-')}",
         f"Missing values handled: {report.content.get('preprocessing', {}).get('missing_values_handled', '-')}",
         f"Outliers detected: {report.content.get('preprocessing', {}).get('outliers_detected', '-')}",
         f"Final records: {report.content.get('preprocessing', {}).get('rows', '-')}",
-        f"Latest actual value: {report.content.get('actual', '-')}",
-        f"Predicted value: {report.content.get('predicted', '-')}",
         "Model metrics:",
     ]
+    if report.content.get("prediction_mode") == "next_record":
+        lines.insert(
+            -1,
+            f"Forecast horizon: next {report.content.get('forecast_horizon_records', 1)} record(s)",
+        )
+        lines.insert(
+            -1,
+            f"Latest observed target value: {report.content.get('last_observed', '-')}",
+        )
+        lines.insert(-1, f"Next-record forecast: {report.content.get('predicted', '-')}")
+    else:
+        lines.insert(-1, f"Actual value: {report.content.get('actual', '-')}")
+        lines.insert(-1, f"Predicted value: {report.content.get('predicted', '-')}")
     for line in lines:
         if y < 25*mm:
             c.showPage()
@@ -798,10 +1042,18 @@ def download_excel(request, report_id):
             "Model": content.get("algorithm"),
             "Target": content.get("target"),
             "Features": ", ".join(content.get("features", [])),
-            "Actual": content.get("actual"),
-            "Predicted": content.get("predicted"),
+            "Prediction mode": content.get("prediction_mode", "same_record"),
             "System": content.get("system"),
         }
+        if content.get("prediction_mode") == "next_record":
+            overview["Latest observed target"] = content.get("last_observed")
+            overview["Next-record forecast"] = content.get("predicted")
+            overview["Forecast horizon (records)"] = content.get(
+                "forecast_horizon_records"
+            )
+        else:
+            overview["Actual"] = content.get("actual")
+            overview["Predicted"] = content.get("predicted")
         pd.DataFrame([overview]).to_excel(writer, index=False, sheet_name="Dataset Summary")
         pd.DataFrame([content.get("preprocessing", {})]).to_excel(
             writer, index=False, sheet_name="Preprocessing"
@@ -827,10 +1079,26 @@ def download_page(request, report_id):
 @officer_required
 @stage_required(6)
 def history(request):
-    predictions = Prediction.objects.filter(created_by=request.user).select_related("model", "dataset").order_by("-created_at")[:100]
+    predictions = list(
+        Prediction.objects.filter(created_by=request.user)
+        .select_related("model", "dataset")
+        .order_by("-created_at")
+    )
+    reports_by_prediction = {}
+    prediction_ids = [prediction.id for prediction in predictions]
+    reports = Report.objects.filter(
+        prediction_id__in=prediction_ids,
+        generated_by=request.user,
+    ).order_by("-generated_at")
+    for report in reports:
+        reports_by_prediction.setdefault(report.prediction_id, report)
     rows = [{
         "prediction": prediction,
-        "report": Report.objects.filter(prediction=prediction, generated_by=request.user).order_by("-generated_at").first(),
+        "report": reports_by_prediction.get(prediction.id),
+        "r2_percent": float(prediction.evaluation.get("R2") or 0) * 100,
+        "prediction_mode": prediction.evaluation.get(
+            "prediction_mode", "same_record"
+        ),
     } for prediction in predictions]
     return render(request, "history.html", {"rows": rows})
 
@@ -850,7 +1118,15 @@ def prediction_view(request, prediction_id):
         "actual": prediction.actual_value,
         "metrics": prediction.evaluation,
         "target": prediction.target_column,
+        "target_label": column_display_label(prediction.target_column),
         "algorithm": prediction.model.get_algorithm_display() if prediction.model else "—",
+        "r2_percent": float(prediction.evaluation.get("R2") or 0) * 100,
+        "last_observed": prediction.evaluation.get("last_observed_value"),
+        "advice": build_prediction_advice(
+            prediction.predicted_value,
+            prediction.evaluation.get("last_observed_value"),
+            prediction.evaluation,
+        ),
     })
 
 @admin_required

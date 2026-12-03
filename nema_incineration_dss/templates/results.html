@@ -3,12 +3,40 @@
 {% block content %}
 <div class="stepbar"><b>5</b> Prediction Results</div>
 <div class="panel">
-<h2>Predicted Optimal Parameter</h2>
-<div class="result-big"><span>{{ target }}</span><b>{{ predicted|floatformat:3 }}</b></div>
-<p><b>Dataset:</b> {{ dataset.name }} · <b>Model:</b> {{ algorithm }} · <b>Target:</b> {{ target }}</p>
-<table><tr><th>MAE</th><td>{{ metrics.MAE|floatformat:4 }}</td><th>RMSE</th><td>{{ metrics.RMSE|floatformat:4 }}</td><th>R²</th><td>{{ metrics.R2|floatformat:4 }} ({{ metrics.R2|floatformat:2 }} proportion)</td></tr></table>
-<p class="note">R² is a regression metric showing variance explained, not classification accuracy or a guarantee of operational performance.</p>
+{% if metrics.forecast_horizon_records %}
+<h2>Next-record Forecast</h2>
+<div class="result-big"><span>{{ target_label|default:target }} ({{ target }})</span><b>{{ predicted|floatformat:3 }}</b></div>
+<p><b>Dataset:</b> {{ dataset.name }} · <b>Model:</b> {{ algorithm }} · <b>Target:</b> {{ target_label|default:target }} ({{ target }})</p>
+<p><b>Latest observed {{ target }}:</b> {{ last_observed|floatformat:3 }} · <b>Forecast:</b> next available record</p>
+{% else %}
+<h2>Saved Prediction Result</h2>
+<div class="result-big"><span>{{ target_label|default:target }} ({{ target }})</span><b>{{ predicted|floatformat:3 }}</b></div>
+<p><b>Dataset:</b> {{ dataset.name }} · <b>Model:</b> {{ algorithm }} · <b>Target:</b> {{ target_label|default:target }} ({{ target }}) · <b>Observed value:</b> {{ actual|floatformat:3 }}</p>
+{% endif %}
+<section class="advice-panel" aria-labelledby="advice-title">
+  <h3 id="advice-title">Decision-support advice</h3>
+  <div class="decision-card">
+    <span class="decision-label">Advisory decision</span>
+    <strong>{{ advice.decision }}</strong>
+    <p>{{ advice.action }}</p>
+  </div>
+  <p>{{ advice.direction }}</p>
+  <p>{{ advice.reliability }}</p>
+  <p class="note">{{ advice.limitation }}</p>
+</section>
+<div class="metrics-row">
+  <div><span>MAE</span><b>{{ metrics.MAE|floatformat:4 }}</b></div>
+  <div><span>RMSE</span><b>{{ metrics.RMSE|floatformat:4 }}</b></div>
+  <div><span>R² variance explained</span><b>{{ r2_percent|floatformat:1 }}%</b></div>
+  <div><span>Baseline R²</span><b>{% if metrics.persistence_baseline_R2 != None %}{{ metrics.persistence_baseline_R2|floatformat:4 }}{% else %}N/A{% endif %}</b></div>
+</div>
+{% if metrics.forecast_horizon_records %}
+<p class="note">Metrics are from a chronological 80/20 holdout. The carry-forward baseline R² is {{ metrics.persistence_baseline_R2|floatformat:4 }}. R² is a regression metric showing variance explained, not classification accuracy or a guarantee of operational performance.</p>
+<h3>Next-record Actual vs Predicted Holdout</h3>
+{% else %}
+<p class="note">This saved result used the earlier same-record evaluation. R² is a regression metric showing variance explained, not classification accuracy.</p>
 <h3>Actual vs Predicted Evaluation</h3>
+{% endif %}
 <div class="table-scroll"><table><thead><tr><th>Test Record</th><th>Actual Value</th><th>Predicted Value</th><th>Difference</th></tr></thead><tbody>
 {% for row in prediction.prediction_rows %}<tr><td>{{ forloop.counter }}</td><td>{{ row.actual|floatformat:4 }}</td><td>{{ row.predicted|floatformat:4 }}</td><td>{{ row.difference|floatformat:4 }}</td></tr>{% empty %}<tr><td colspan="4">No evaluation rows available.</td></tr>{% endfor %}
 </tbody></table></div>

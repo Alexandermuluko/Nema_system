@@ -12,8 +12,14 @@
 <p><b>Input Features:</b> {{ report.content.features|join:", " }}</p>
 <h3>Preprocessing Summary</h3>
 <p>Original records: {{ report.content.preprocessing.original_records }} · Final records: {{ report.content.preprocessing.rows }} · Duplicates removed: {{ report.content.preprocessing.duplicates_removed }} · Missing values handled: {{ report.content.preprocessing.missing_values_handled }}</p>
-<h3>Predicted Parameter</h3>
-<table><tr><th>Parameter</th><th>Predicted Value</th></tr><tr><td>{{ report.content.target|default:"—" }}</td><td>{{ report.content.predicted|default:"—" }}</td></tr></table>
+{% if report.content.forecast_horizon_records %}
+<h3>Next-record Forecast</h3>
+<p>Latest observed {{ report.content.target|default:"target" }}: {{ report.content.last_observed|default:"—" }} · Horizon: next {{ report.content.forecast_horizon_records }} record</p>
+<table><tr><th>Parameter</th><th>Forecast Value</th></tr><tr><td>{{ report.content.target|default:"—" }}</td><td>{{ report.content.predicted|default:"—" }}</td></tr></table>
+{% else %}
+<h3>Saved Same-record Prediction</h3>
+<table><tr><th>Parameter</th><th>Actual Value</th><th>Predicted Value</th></tr><tr><td>{{ report.content.target|default:"—" }}</td><td>{{ report.content.actual|default:"—" }}</td><td>{{ report.content.predicted|default:"—" }}</td></tr></table>
+{% endif %}
 <h3>Model Evaluation</h3>
 <table>{% for k,v in report.content.metrics.items %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
 <h3>Visualizations</h3>

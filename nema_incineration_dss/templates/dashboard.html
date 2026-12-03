@@ -19,7 +19,7 @@
 {% for p in recent %}<div class="activity"><span>Prediction for {{ p.target_column }} · {{ p.dataset.name }}</span><small>{{ p.created_at|date:"d M Y H:i" }}</small></div>{% empty %}<div class="empty">No prediction activity yet.</div>{% endfor %}
 </div>
 <div class="quick-grid">
-  <div class="quick">Latest prediction: {% if latest_prediction %}{{ latest_prediction.target_column }} = {{ latest_prediction.predicted_value|floatformat:3 }} · {{ latest_prediction.model.get_algorithm_display }} · R² {{ latest_prediction.evaluation.R2|floatformat:3 }}{% else %}Not generated yet{% endif %}</div>
+  <div class="quick">Latest prediction: {% if latest_prediction %}{% if latest_prediction.evaluation.forecast_horizon_records %}Next-record forecast{% else %}Same-record estimate{% endif %} · {{ latest_prediction.target_column }} = {{ latest_prediction.predicted_value|floatformat:3 }} · {{ latest_prediction.model.get_algorithm_display }} · R² variance explained {{ latest_prediction.evaluation.R2|floatformat:3 }}{% else %}Not generated yet{% endif %}</div>
   <div class="quick">Latest report: {% if latest_report %}<a href="{% url 'report_preview' latest_report.id %}">{{ latest_report.title }}</a>{% else %}Not generated yet{% endif %}</div>
 </div>
 <div class="quick-grid">

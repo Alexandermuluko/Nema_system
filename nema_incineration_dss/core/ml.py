@@ -184,6 +184,128 @@ def train_regressor(df, target, features, algorithm):
     }
     return bundle, metrics, pd.DataFrame({"actual": y_test.values, "predicted": pred})
 
+
+def train_next_record_regressor(df, target, features, algorithm):
+    work = clean_dataset(df)
+    if target not in work.columns:
+        raise ValueError("Target column not found.")
+
+    features = list(dict.fromkeys(
+        feature for feature in features if feature in work.columns and feature != target
+    ))
+    if not features:
+        raise ValueError("Select at least one feature other than the target.")
+    if any(not pd.api.types.is_numeric_dtype(work[feature]) for feature in features):
+        raise ValueError("Next-record forecasting requires numeric input features.")
+    if not pd.api.types.is_numeric_dtype(work[target]):
+        raise ValueError("The target column must be numeric.")
+
+    lag_feature = f"{target}__previous_record"
+    if lag_feature in work.columns:
+        raise ValueError("Target column conflicts with the generated lag feature.")
+
+    target_values = pd.to_numeric(work[target], errors="coerce")
+    next_target = target_values.shift(-1)
+    valid = target_values.notna() & next_target.notna()
+    raw_features = [lag_feature, *features]
+    X = work.loc[valid, features].copy()
+    X.insert(0, lag_feature, target_values.loc[valid])
+    X = X.replace([np.inf, -np.inf], np.nan).fillna(0)
+    y = next_target.loc[valid]
+
+    if len(y) < 5:
+        raise ValueError("At least 5 adjacent valid target records are required.")
+
+    split = int(len(y) * 0.80)
+    if split < 2 or split >= len(y):
+        raise ValueError("Not enough records for a chronological train/test split.")
+
+    def create_model():
+        if algorithm == "LINEAR_REGRESSION":
+            return LinearRegression()
+        if algorithm == "RANDOM_FOREST":
+            return RandomForestRegressor(
+                n_estimators=100,
+                max_depth=16,
+                min_samples_leaf=3,
+                max_features="sqrt",
+                random_state=42,
+                n_jobs=-1,
+            )
+        raise ValueError("Select a supported regression algorithm.")
+
+    train_X, test_X = X.iloc[:split], X.iloc[split:]
+    train_y, test_y = y.iloc[:split], y.iloc[split:]
+    validation_scaler = StandardScaler().fit(train_X)
+    validation_model = create_model()
+    validation_train_X = pd.DataFrame(
+        validation_scaler.transform(train_X),
+        columns=raw_features,
+        index=train_X.index,
+    )
+    validation_test_X = pd.DataFrame(
+        validation_scaler.transform(test_X),
+        columns=raw_features,
+        index=test_X.index,
+    )
+    validation_model.fit(validation_train_X, train_y)
+    test_predictions = validation_model.predict(validation_test_X)
+    persistence_predictions = test_X[lag_feature].to_numpy()
+    metrics = {
+        "MAE": float(mean_absolute_error(test_y, test_predictions)),
+        "RMSE": float(np.sqrt(mean_squared_error(test_y, test_predictions))),
+        "R2": float(r2_score(test_y, test_predictions)),
+        "persistence_baseline_MAE": float(
+            mean_absolute_error(test_y, persistence_predictions)
+        ),
+        "persistence_baseline_RMSE": float(
+            np.sqrt(mean_squared_error(test_y, persistence_predictions))
+        ),
+        "persistence_baseline_R2": float(
+            r2_score(test_y, persistence_predictions)
+        ),
+        "training_rows": int(len(train_y)),
+        "testing_rows": int(len(test_y)),
+        "prediction_mode": "next_record",
+        "forecast_horizon_records": 1,
+        "validation_strategy": "chronological_80_20",
+    }
+
+    scaler = StandardScaler().fit(X)
+    model = create_model()
+    model.fit(
+        pd.DataFrame(scaler.transform(X), columns=raw_features, index=X.index),
+        y,
+    )
+    bundle = {
+        "model": model,
+        "features": raw_features,
+        "raw_features": raw_features,
+        "numeric_features": raw_features,
+        "scaler": scaler,
+        "target": target,
+        "target_lag_feature": lag_feature,
+        "selected_features": features,
+        "prediction_mode": "next_record",
+        "forecast_horizon_records": 1,
+        "metrics": metrics,
+    }
+    evaluation = pd.DataFrame(
+        {"actual": test_y.to_numpy(), "predicted": test_predictions}
+    )
+    return bundle, metrics, evaluation
+
+
+def predict_next_record(bundle, row):
+    target = bundle["target"]
+    lag_feature = bundle["target_lag_feature"]
+    if target not in row:
+        raise ValueError(f"The latest record is missing target column '{target}'.")
+    input_row = dict(row)
+    input_row[lag_feature] = row[target]
+    return predict_one(bundle, input_row)
+
+
 def predict_one(bundle, row):
     model = bundle["model"]
     raw_features = bundle["raw_features"]

@@ -4,14 +4,20 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env")
+if not os.getenv("VERCEL"):
+    load_dotenv(BASE_DIR / ".env")
 
 VERCEL = any(
     os.getenv(variable)
     for variable in ("VERCEL", "VERCEL_ENV", "VERCEL_URL")
 )
 
-SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-secret-key")
+if VERCEL:
+    SECRET_KEY = os.getenv("SECRET_KEY")
+    if not SECRET_KEY:
+        raise ValueError("SECRET_KEY must be set in the Vercel environment.")
+else:
+    SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-secret-key")
 DEBUG = (
     os.getenv("DEBUG", "False" if VERCEL else "True").lower() == "true"
     and not VERCEL
@@ -108,7 +114,15 @@ def postgres_database_from_url(database_url):
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 DB_ENGINE = os.getenv("DB_ENGINE", "sqlite").lower()
-if DATABASE_URL:
+TEST_SQLITE = os.getenv("DJANGO_TEST_SQLITE", "").lower() == "true"
+if TEST_SQLITE:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "test.sqlite3",
+        }
+    }
+elif DATABASE_URL:
     DATABASES = {"default": postgres_database_from_url(DATABASE_URL)}
 elif DB_ENGINE == "postgresql":
     DATABASES = {
@@ -175,3 +189,17 @@ LOGIN_REDIRECT_URL = "/dashboard/"
 LOGOUT_REDIRECT_URL = "/login/"
 
 CSRF_TRUSTED_ORIGINS = [x.strip() for x in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if x.strip()]
+if VERCEL:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+    if not CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS = [
+            f"https://{host}"
+            for host in ALLOWED_HOSTS
+            if host not in {"127.0.0.1", "localhost"}
+        ]

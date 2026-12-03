@@ -13,8 +13,14 @@ import pandas as pd
 from nema_dss.settings import get_allowed_hosts
 
 from .forms import MAX_UPLOAD_SIZE, UploadDatasetForm
-from .ml import read_dataset, train_regressor
-from .models import AuditEvent, UserProfile, Workflow
+from .ml import (
+    predict_next_record,
+    read_dataset,
+    train_next_record_regressor,
+    train_regressor,
+)
+from .models import AuditEvent, Dataset, Prediction, UserProfile, Workflow
+from .views import build_prediction_advice
 
 
 class NonSeekableStream(io.BytesIO):
@@ -49,6 +55,41 @@ class VercelAllowedHostsTests(SimpleTestCase):
                     "nema-system-git-main.vercel.app",
                 ],
             )
+
+
+class PredictionAdviceTests(SimpleTestCase):
+    def test_advice_reports_direction_and_baseline_comparison_without_claiming_confidence(self):
+        advice = build_prediction_advice(
+            12.0,
+            10.0,
+            {
+                "MAE": 1.0,
+                "persistence_baseline_MAE": 1.5,
+                "R2": 0.7,
+            },
+        )
+
+        self.assertIn("above the latest observed value", advice["direction"])
+        self.assertEqual(advice["decision"], "MONITOR UPWARD TREND")
+        self.assertIn("Review", advice["action"])
+        self.assertIn("lower MAE than the carry-forward baseline", advice["reliability"])
+        self.assertIn("not a confidence score", advice["reliability"])
+        self.assertIn("No verified operating or regulatory thresholds", advice["limitation"])
+
+    def test_advice_cautions_when_model_does_not_beat_baseline(self):
+        advice = build_prediction_advice(
+            8.0,
+            10.0,
+            {
+                "MAE": 2.0,
+                "persistence_baseline_MAE": 1.0,
+                "R2": 0.2,
+            },
+        )
+
+        self.assertIn("below the latest observed value", advice["direction"])
+        self.assertIn("did not improve MAE", advice["reliability"])
+        self.assertEqual(advice["decision"], "CAUTION - VERIFY")
 
 
 class DemoDatasetTests(SimpleTestCase):
@@ -140,6 +181,31 @@ class DemoDatasetTests(SimpleTestCase):
         )
         self.assertEqual(len(evaluation), metrics["testing_rows"])
         self.assertGreaterEqual(metrics["R2"], 0.0)
+
+    def test_next_record_forecast_uses_lagged_target_and_chronological_holdout(self):
+        dataframe = pd.DataFrame({
+            "record_time": pd.date_range("2024-01-01", periods=30, freq="s"),
+            "co_a": list(range(30)),
+            "hcl_a": [value * 2 for value in range(30)],
+        })
+
+        bundle, metrics, evaluation = train_next_record_regressor(
+            dataframe,
+            "co_a",
+            ["hcl_a"],
+            "LINEAR_REGRESSION",
+        )
+
+        self.assertEqual(metrics["forecast_horizon_records"], 1)
+        self.assertEqual(metrics["validation_strategy"], "chronological_80_20")
+        self.assertEqual(metrics["training_rows"], 23)
+        self.assertEqual(metrics["testing_rows"], 6)
+        self.assertEqual(evaluation.iloc[0]["actual"], 24)
+        self.assertAlmostEqual(
+            predict_next_record(bundle, dataframe.iloc[-1].to_dict()),
+            30.0,
+            places=5,
+        )
 
 
 class LoginAndNavigationTests(TestCase):
@@ -362,6 +428,9 @@ class LoginAndNavigationTests(TestCase):
         self.client.post(reverse("upload"), {"file": upload})
         self.assertEqual(self.client.get(reverse("data_preview")).status_code, 200)
         self.assertEqual(self.client.get(reverse("preprocess")).status_code, 200)
+        settings_response = self.client.get(reverse("predict"))
+        self.assertContains(settings_response, "Nitrogen oxide concentration")
+        self.assertContains(settings_response, "(nox_a)")
         response = self.client.post(
             reverse("predict"),
             {
@@ -379,12 +448,59 @@ class LoginAndNavigationTests(TestCase):
         )
         self.assertEqual(workflow.prediction.dataset_id, workflow.dataset_id)
         self.assertEqual(workflow.model.target_column, "nox_a")
-        self.assertEqual(workflow.model.feature_columns, ["co_a", "hcl_a"])
+        self.assertEqual(
+            workflow.model.feature_columns,
+            ["nox_a__previous_record", "co_a", "hcl_a"],
+        )
+        self.assertIsNone(workflow.prediction.actual_value)
+        self.assertEqual(
+            workflow.prediction.evaluation["forecast_horizon_records"], 1
+        )
+        self.assertEqual(
+            workflow.prediction.evaluation["validation_strategy"],
+            "chronological_80_20",
+        )
+        self.assertContains(
+            self.client.get(reverse("prediction_results")),
+            "Next-record Forecast",
+        )
+        self.assertContains(
+            self.client.get(reverse("prediction_results")),
+            "Decision-support advice",
+        )
+        self.assertContains(
+            self.client.get(reverse("prediction_results")),
+            "not a compliance determination",
+        )
         self.assertTrue(workflow.model.model_file)
         self.assertTrue(
             workflow.model.model_file.storage.exists(workflow.model.model_file.name)
         )
-        self.assertEqual(self.client.get(reverse("visualize")).status_code, 200)
+        with patch(
+            "core.views.read_dataset",
+            side_effect=AssertionError(
+                "Visualization should reuse the saved holdout evaluation."
+            ),
+        ):
+            visualization_response = self.client.get(reverse("visualize"))
+        self.assertEqual(visualization_response.status_code, 200)
+        self.assertContains(visualization_response, 'href="?view=emissions"')
+        self.assertContains(visualization_response, 'href="?view=oxygen"')
+        self.assertContains(visualization_response, 'href="?view=fuel"')
+        self.assertContains(visualization_response, 'href="?view=trends"')
+        for selected_view in ("oxygen", "fuel", "trends"):
+            with self.subTest(visualization_view=selected_view):
+                tab_response = self.client.get(
+                    reverse("visualize"), {"view": selected_view}
+                )
+                self.assertEqual(tab_response.status_code, 200)
+                self.assertContains(tab_response, 'aria-selected="true"')
+        emissions_response = self.client.get(
+            reverse("visualize"), {"view": "emissions"}
+        )
+        self.assertEqual(emissions_response.status_code, 200)
+        self.assertContains(emissions_response, "Historical emissions-tag data")
+        self.assertContains(emissions_response, "nox_a")
         workflow.refresh_from_db()
         self.assertTrue(workflow.visualization_completed)
         self.assertEqual(
@@ -401,3 +517,24 @@ class LoginAndNavigationTests(TestCase):
         self.assertTrue(
             AuditEvent.objects.filter(action="report_generated").exists()
         )
+
+    def test_history_displays_all_saved_predictions(self):
+        self.client.force_login(self.officer)
+        dataset = Dataset.objects.create(
+            name="history.csv",
+            uploaded_by=self.officer,
+        )
+        Workflow.objects.create(user=self.officer, completed_stage=6)
+        for _ in range(101):
+            Prediction.objects.create(
+                dataset=dataset,
+                target_column="co_a",
+                created_by=self.officer,
+                evaluation={"R2": 0.5, "RMSE": 1.0},
+            )
+
+        response = self.client.get(reverse("history"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context["rows"]), 101)
+        self.assertContains(response, "50.0%")

@@ -41,6 +41,8 @@ The included `database/schema.sql` documents the application tables, but do not 
 
 The supplied real `output.csv` is already integrated under `data/output.csv`. The source file contains a corrupted tail after the last fully valid record (`2024-10-10 23:35:20`), so the packaged working copy contains the 314,924 clean records. Keep the original uploaded CSV as the raw source for traceability.
 
+Ten 1,000-row CSV excerpts from the clean working dataset are available in `data/test_samples/` for checking the upload and prediction workflow. They are real-data excerpts, not independent validation datasets; do not use their scores as evidence of generalization.
+
 Expected columns:
 
 - record_time
@@ -66,29 +68,32 @@ Expected columns:
 - yyz_wf_t_rc
 - i052
 
-## 4. Critical data-mapping step
+## 4. Tag definitions and units
 
-Before using the system for academic model evaluation, obtain the plant/data dictionary that explains each tag. The proposal mentions furnace temperature, oxygen concentration, airflow, fuel consumption and emissions, but the supplied CSV header does not explicitly identify which tag is which.
-
-Do not claim:
-- `tia_051` is furnace temperature,
-- `i052` is oxygen,
-- or any other mapping,
-
-unless the dataset owner confirms it.
-
-After confirmation, update `config/column_mapping.json` with the verified display labels and units.
+The supplied process-tag definitions are recorded in
+`config/column_mapping.json` and listed in `SYSTEM_GUIDE.md`. The definitions
+identify the mapped measurements/settings, but do not supply units, sensor
+locations, calibration details, or emission averaging basis. Confirm those
+details with the data owner before academic interpretation or operational use.
+The supplied definitions do not identify dedicated oxygen-concentration or
+fuel-consumption fields; do not map unrelated tags to those attributes.
 
 ## 5. Model evaluation
 
-For an academic report, use the same train/test strategy for all candidate models. Record:
+For an academic report, use the same train/test strategy for all candidate models. For time-ordered process data, prefer a chronological holdout to a random split. Record:
 - MAE
 - RMSE
 - R²
 - training rows
 - testing rows
 
-Do not compare models using only training performance.
+R² is a regression measure of variance explained, not classification accuracy. Do not compare models using only training performance.
+
+The application forecasts the next available record, using the latest observed target as a lag feature. The default local retraining command uses a chronological 80/20 split and saves its model locally without uploading the source dataset:
+
+    python manage.py train_forecast --target aicsa_071
+
+Its R² measures one-record-ahead performance only. The sample CSV excerpts are not independent validation data.
 
 ## 6. UI workflow
 

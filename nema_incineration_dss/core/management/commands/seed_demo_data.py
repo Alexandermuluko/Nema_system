@@ -38,10 +38,15 @@ class Command(BaseCommand):
         UserProfile.objects.get_or_create(
             user=u, defaults={"role": UserProfile.ROLE_OFFICER}
         )
+        preview = df.head(5).copy().astype(object).where(pd.notna(df.head(5)), None)
+        for column in preview.columns:
+            preview[column] = preview[column].map(
+                lambda value: value.isoformat() if hasattr(value, "isoformat") else value
+            )
         dataset = Dataset(
             name="demo_output.csv",
             uploaded_by=u, row_count=n, column_count=len(df.columns),
-            columns=list(df.columns), preview=df.head(5).to_dict(orient="records")
+            columns=list(df.columns), preview=preview.to_dict(orient="records")
         )
         dataset.file.save(
             "demo_output.csv",

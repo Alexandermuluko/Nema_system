@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 .env
 db.sqlite3
+test.sqlite3
 media/
 staticfiles/
 *.joblib
@@ -12,3 +13,9 @@ staticfiles/
 *.pdf
 .neon
 node_modules/
+.env.local
+
+.vercel
+android-app/.gradle/
+android-app/**/build/
+data/test_samples/

@@ -5,12 +5,12 @@
 <div class="panel">
 <form method="post">{% csrf_token %}
 <label>Select Machine Learning Model</label>{{ form.algorithm }}
-<label>Target Parameter to Predict</label>{{ form.target_column }}
-<p class="note">The target is the value the model learns to estimate. Dataset tags retain their source names unless their meanings are verified in the configured column mapping.</p>
+<label>Target Parameter to Forecast</label>{{ form.target_column }}
+<p class="note">The model forecasts the target in the next available record. The previous record's target value is included automatically as a lag feature. Dataset tags retain their source names unless their meanings are verified in the configured column mapping.</p>
 <label>Input Features</label>
 <div class="feature-box">{{ form.feature_columns }}</div>
-<p class="note">Input features are the selected dataset columns used to estimate the target. Do not select the target itself as an input.</p>
-<div class="button-row"><a class="btn outline" href="{% url 'preprocess' %}">Back to Preprocessing</a><button class="btn primary">Run Prediction</button></div>
+<p class="note">Selected process measurements from the latest record help forecast the next one. The target's previous value is added automatically.</p>
+<div class="button-row"><a class="btn outline" href="{% url 'preprocess' %}">Back to Preprocessing</a><button class="btn primary">Forecast Next Record</button></div>
 </form>
 </div>
 {% endblock %}

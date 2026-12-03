@@ -1,9 +1,24 @@
+import json
+from functools import lru_cache
+
 from django import forms
+from django.conf import settings
 from django.contrib.auth.models import User
 from .models import UserProfile
 
 
 MAX_UPLOAD_SIZE = 200 * 1024 * 1024
+
+
+@lru_cache(maxsize=1)
+def _column_mapping():
+    mapping_path = settings.BASE_DIR / "config" / "column_mapping.json"
+    with mapping_path.open(encoding="utf-8") as mapping_file:
+        return json.load(mapping_file)
+
+
+def column_display_label(column):
+    return _column_mapping().get(column, {}).get("label", column)
 
 
 class UploadDatasetForm(forms.Form):
@@ -33,8 +48,15 @@ class PredictionSettingsForm(forms.Form):
     def __init__(self, *args, columns=None, **kwargs):
         super().__init__(*args, **kwargs)
         numeric = columns or []
-        self.fields["target_column"].choices = [(c, c) for c in numeric]
-        self.fields["feature_columns"].choices = [(c, c) for c in numeric]
+        choices = [
+            (
+                column,
+                f"{column_display_label(column)} ({column})",
+            )
+            for column in numeric
+        ]
+        self.fields["target_column"].choices = choices
+        self.fields["feature_columns"].choices = choices
 
 class UserCreateForm(forms.Form):
     full_name = forms.CharField(max_length=150)

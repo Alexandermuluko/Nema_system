@@ -2,12 +2,16 @@ import io
 
 import joblib
 import numpy as np
-import pandas as pd
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand, CommandError
 
-from core.ml import clean_dataset, predict_one, read_dataset, train_regressor
+from core.ml import (
+    clean_dataset,
+    predict_next_record,
+    read_dataset,
+    train_next_record_regressor,
+)
 from core.models import (
     AuditEvent,
     Dataset,
@@ -28,7 +32,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--algorithm",
             choices=("RANDOM_FOREST", "LINEAR_REGRESSION"),
-            default="RANDOM_FOREST",
+            default="LINEAR_REGRESSION",
         )
         parser.add_argument("--features", nargs="*", default=None)
 
@@ -74,18 +78,15 @@ class Command(BaseCommand):
             raise CommandError("Provide at least one numeric input feature besides the target.")
 
         try:
-            bundle, metrics, evaluation = train_regressor(
+            bundle, metrics, evaluation = train_next_record_regressor(
                 frame, target, features, options["algorithm"]
             )
         except (ValueError, TypeError) as exc:
             raise CommandError(f"Model training could not be completed: {exc}") from exc
 
         latest = cleaned.iloc[-1].to_dict()
-        predicted = predict_one(bundle, latest)
-        actual_value = pd.to_numeric(
-            pd.Series([latest.get(target)]), errors="coerce"
-        ).iloc[0]
-        actual = None if pd.isna(actual_value) else float(actual_value)
+        predicted = predict_next_record(bundle, latest)
+        metrics["last_observed_value"] = float(latest[target])
 
         dataset.row_count, dataset.column_count = frame.shape
         dataset.columns = [str(column) for column in frame.columns]
@@ -120,10 +121,10 @@ class Command(BaseCommand):
             processing.save(update_fields=["summary", "status"])
 
         model = MLModel.objects.create(
-            name=f"{options['algorithm']} - {target}",
+            name=f"{options['algorithm']} - {target} (next record)",
             algorithm=options["algorithm"],
             target_column=target,
-            feature_columns=features,
+            feature_columns=bundle["raw_features"],
             metrics=metrics,
             created_by=user,
         )
@@ -144,7 +145,7 @@ class Command(BaseCommand):
             model=model,
             target_column=target,
             predicted_value=predicted,
-            actual_value=actual,
+            actual_value=None,
             created_by=user,
             evaluation=metrics,
             prediction_rows=prediction_rows,
@@ -186,6 +187,7 @@ class Command(BaseCommand):
                 f"RMSE: {metrics['RMSE']:.6f}\n"
                 f"R²: {metrics['R2']:.6f} ({metrics['R2'] * 100:.2f}% variance explained; not classification accuracy)\n"
                 f"Training/test rows: {metrics['training_rows']:,}/{metrics['testing_rows']:,}\n"
-                f"Latest prediction for {target}: {predicted:.6f}"
+                f"Latest observed {target}: {latest[target]:.6f}\n"
+                f"Next-record forecast: {predicted:.6f}"
             )
         )

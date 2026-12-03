@@ -2,6 +2,8 @@
 
 A Django + scikit-learn decision-support prototype based on the supplied Dedan Kimathi University of Technology proposal and the 15-screen UI reference.
 
+See [SYSTEM_GUIDE.md](SYSTEM_GUIDE.md) for the application workflow, verified and unverified dataset attribute names, interactive visualization tabs, model/evaluation details, accuracy-check commands, and data loader.
+
 ## Project basis
 
 The supplied proposal specifies:
@@ -149,7 +151,7 @@ The application:
 - handles numeric missing values using median imputation
 - one-hot encodes categorical values
 - scales values where required by the selected model
-- performs an 80/20 train-test split
+- evaluates forecasts with a chronological 80/20 train-test split
 - stores preprocessing metadata
 
 ## Prediction design
@@ -159,11 +161,15 @@ The UI lets the user select:
 - target parameter
 - input features
 
-This is deliberate: the proposal does not specify which of the supplied process-tag columns is the target, and the supplied header does not identify a unique "furnace temperature", "oxygen", "airflow", or "fuel" field. The system therefore does not silently invent a mapping.
+The supplied process-tag definitions are recorded in `config/column_mapping.json` and explained in [SYSTEM_GUIDE.md](SYSTEM_GUIDE.md). The officer selects a numeric target and inputs. The system forecasts the target in the next available record using a chronological holdout and automatically includes the target's latest observed value as a lag feature. The supplied definitions do not identify dedicated oxygen or fuel-consumption columns.
 
-The current real-data training run uses Random Forest Regressor to estimate `co_a` from the other configured numeric process tags. On a deterministic 80/20 holdout from 314,924 valid rows, it achieved R² 0.994395 (99.44% variance explained), MAE 2.143424, and RMSE 13.090101. R² is a regression metric, not classification accuracy or a guarantee of operational performance. The model and prediction are saved against the officer's active workflow.
+The local retraining command uses Linear Regression by default and trains against `data/output.csv` without uploading the source file. It reports MAE, RMSE, R², and a carry-forward baseline using a chronological 80/20 holdout. R² is variance explained, not classification accuracy or a guarantee of longer-term performance. Run:
 
-`config/column_mapping.json` is included as a place to add verified plant-specific labels after the meaning of each tag has been confirmed.
+    python manage.py train_forecast --target aicsa_071
+
+The fitted model is saved locally to `media/models/aicsa_071_next_record.joblib`; its evaluation metrics are included in the bundle. This local command does not create database history or upload data/model files to Neon. The normal officer workflow continues to save uploaded files and prediction history to the configured storage.
+
+`config/column_mapping.json` provides display labels for the supplied tag definitions. Units, sensor locations, calibration, and emission averaging basis still need confirmation from the plant data owner before operational or compliance use.
 
 ## Safety / scope
 
