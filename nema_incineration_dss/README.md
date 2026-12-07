@@ -95,10 +95,12 @@ settings. Keep the URL secret; do not commit `.env`.
 
 For Vercel deployments, Django detects Vercel's deployment environment and
 disables debug pages by default. It also adds deployment, project, and branch
-hostnames supplied by Vercel to `ALLOWED_HOSTS`. Set `CSRF_TRUSTED_ORIGINS` in
-Vercel to the site's full HTTPS origin, for example
-`https://nema-system.vercel.app`, so sign-in and other POST requests pass
-Django's CSRF checks.
+hostnames supplied by Vercel to `ALLOWED_HOSTS`. The corresponding HTTPS
+origins are trusted automatically and combined with any comma-separated
+`CSRF_TRUSTED_ORIGINS` values configured in Vercel. For local-network access
+from a phone, set both `ALLOWED_HOSTS` to include the computer's LAN IP and
+`CSRF_TRUSTED_ORIGINS` to the full browser origin, including scheme and port,
+for example `http://192.168.1.8:8000`.
 
 Alternatively, configure PostgreSQL with individual variables:
 

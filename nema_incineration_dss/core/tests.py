@@ -11,6 +11,7 @@ from django.urls import reverse
 import pandas as pd
 
 from nema_dss.settings import get_allowed_hosts
+from nema_dss.settings import get_csrf_trusted_origins
 
 from .forms import MAX_UPLOAD_SIZE, UploadDatasetForm
 from .ml import (
@@ -59,6 +60,28 @@ class VercelAllowedHostsTests(SimpleTestCase):
                     "nema-system-git-main.vercel.app",
                 ],
             )
+
+    def test_explicit_csrf_origins_are_combined_with_allowed_app_origins(self):
+        with patch.dict(
+            "os.environ",
+            {"CSRF_TRUSTED_ORIGINS": "https://custom.example.test"},
+            clear=True,
+        ):
+            origins = get_csrf_trusted_origins()
+
+        self.assertIn("https://custom.example.test", origins)
+        self.assertIn("https://nema-system.vercel.app", origins)
+        self.assertNotIn("https://localhost", origins)
+
+    def test_csrf_origin_uses_scheme_and_port_from_explicit_local_origin(self):
+        with patch.dict(
+            "os.environ",
+            {"CSRF_TRUSTED_ORIGINS": "http://192.168.1.8:8000"},
+            clear=True,
+        ):
+            origins = get_csrf_trusted_origins()
+
+        self.assertIn("http://192.168.1.8:8000", origins)
 
 
 class PredictionAdviceTests(SimpleTestCase):

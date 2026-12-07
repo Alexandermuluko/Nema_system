@@ -47,6 +47,22 @@ def get_allowed_hosts():
     return list(dict.fromkeys(hosts))
 
 
+def get_csrf_trusted_origins():
+    origins = [
+        origin.strip()
+        for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    origins.extend(
+        f"https://{host}"
+        for host in get_allowed_hosts()
+        if host not in {"127.0.0.1", "localhost", "*"}
+        and not host.startswith(".")
+        and "*" not in host
+    )
+    return list(dict.fromkeys(origins))
+
+
 ALLOWED_HOSTS = get_allowed_hosts()
 
 INSTALLED_APPS = [
@@ -188,7 +204,7 @@ LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "/dashboard/"
 LOGOUT_REDIRECT_URL = "/login/"
 
-CSRF_TRUSTED_ORIGINS = [x.strip() for x in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if x.strip()]
+CSRF_TRUSTED_ORIGINS = get_csrf_trusted_origins()
 if VERCEL:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = True
@@ -197,9 +213,3 @@ if VERCEL:
     SECURE_HSTS_SECONDS = 31536000
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
-    if not CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS = [
-            f"https://{host}"
-            for host in ALLOWED_HOSTS
-            if host not in {"127.0.0.1", "localhost"}
-        ]
