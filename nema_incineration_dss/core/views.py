@@ -1,6 +1,8 @@
+import base64
 import io
 import json
 import logging
+import math
 import shutil
 import tempfile
 import uuid
@@ -32,6 +34,9 @@ from .forms import (
     PredictionSettingsForm,
     UserCreateForm,
     column_display_label,
+    column_monitoring_limits,
+    column_percentage_change_supported,
+    column_unit,
 )
 from .ml import (
     read_dataset,
@@ -54,6 +59,14 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 EMISSION_TAGS = ("aicsa_071", "co_a", "hcl_a", "hf_a", "nox_a", "so2_a")
+
+
+def finite_number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def visualization_error_safe(view_func):
@@ -90,108 +103,374 @@ def save_chart(fig, prediction_id):
         return None
 
 
-def build_prediction_advice(predicted_value, latest_observed, metrics):
-    model_mae = metrics.get("MAE")
-    baseline_mae = metrics.get("persistence_baseline_MAE")
-    unreliable = (
-        metrics.get("R2") is not None and metrics["R2"] < 0
-    ) or (
-        model_mae is not None
-        and baseline_mae is not None
-        and model_mae >= baseline_mae
+def build_prediction_advice(
+    predicted_value,
+    latest_observed,
+    metrics=None,
+    target="selected parameter",
+    features=None,
+    limits=None,
+):
+    limits = limits or column_monitoring_limits(target)
+    reviewed_features = [
+        column_display_label(feature)
+        for feature in (features or [])
+        if feature != target and feature != f"{target}__previous_record"
+    ]
+    predicted_number = finite_number(predicted_value)
+    observed_number = finite_number(latest_observed)
+    valid_forecast = predicted_number is not None and observed_number is not None
+    change = predicted_number - observed_number if valid_forecast else None
+    if change is None:
+        direction = "Unavailable"
+    elif math.isclose(predicted_number, observed_number, rel_tol=1e-6, abs_tol=1e-9):
+        direction = "Stable"
+    elif change > 0:
+        direction = "Increasing"
+    else:
+        direction = "Decreasing"
+
+    if not valid_forecast:
+        summary = (
+            f"The forecast for {column_display_label(target)} is unavailable. "
+            "Review the recent measurements and confirm the selected target."
+        )
+        monitoring = "Review the recent measurements and relevant process conditions."
+    else:
+        target_label = column_display_label(target)
+        if direction == "Stable":
+            summary = (
+                f"The model forecasts {target_label} to remain close to the latest "
+                "observed value at the next available record."
+            )
+        else:
+            verb = "increase" if direction == "Increasing" else "decrease"
+            summary = f"The model predicts that {target_label} may {verb} at the next available record."
+
+    upper_breach = (
+        valid_forecast
+        and limits.get("upper") is not None
+        and predicted_number > limits["upper"]
     )
-
-    if latest_observed is None or predicted_value is None:
-        direction = (
-            "A latest observed value is unavailable, so forecast direction "
-            "cannot be compared."
-        )
-        decision = "VERIFY DATA"
-        action = (
-            "Do not use this forecast for monitoring until the latest observed "
-            "value and selected target column are verified."
-        )
-    elif predicted_value > latest_observed:
-        direction = (
-            "The forecast is above the latest observed value. Review the recent "
-            "measurements and trend."
-        )
-        if unreliable:
-            decision = "CAUTION - VERIFY"
-            action = (
-                "The forecast indicates an upward movement, but the model has not "
-                "demonstrably improved on the carry-forward baseline. Review the "
-                "raw trend and verify the measurement before acting."
-            )
-        else:
-            decision = "MONITOR UPWARD TREND"
-            action = (
-                "Review the forecasted increase, recent measurement trend, and "
-                "applicable plant data before making an operational or reporting decision."
-            )
-    elif predicted_value < latest_observed:
-        direction = (
-            "The forecast is below the latest observed value. Continue reviewing "
-            "the measurements and trend."
-        )
-        if unreliable:
-            decision = "CAUTION - VERIFY"
-            action = (
-                "The forecast indicates a downward movement, but the model has not "
-                "demonstrably improved on the carry-forward baseline. Review the "
-                "raw trend and verify the measurement before acting."
-            )
-        else:
-            decision = "MONITOR DOWNWARD TREND"
-            action = (
-                "Review the forecasted decrease, recent measurement trend, and "
-                "applicable plant data before making an operational or reporting decision."
-            )
+    lower_breach = (
+        valid_forecast
+        and limits.get("lower") is not None
+        and predicted_number < limits["lower"]
+    )
+    if not valid_forecast:
+        status = "REVIEW REQUIRED"
+    elif upper_breach or lower_breach:
+        status = "CAUTION - VERIFY"
+    elif direction in {"Increasing", "Decreasing"}:
+        status = "MONITOR"
     else:
-        direction = (
-            "The forecast matches the latest observed value. Continue reviewing "
-            "the measurements and trend."
-        )
-        decision = "CONTINUE MONITORING"
-        action = (
-            "The forecast does not indicate a change from the latest observed "
-            "value. Continue routine monitoring and verify the next measurement."
-        )
+        status = "INFORMATION"
 
-    if metrics.get("R2") is not None and metrics["R2"] < 0:
-        reliability = (
-            "The chronological holdout R² is below zero; treat this forecast "
-            "with caution."
+    if direction in {"Increasing", "Decreasing"}:
+        monitoring = (
+            "The forecast indicates that closer monitoring may be necessary. "
+            "Review the relevant process conditions and compare the next measured "
+            "value with this forecast."
         )
-    elif model_mae is not None and baseline_mae is not None:
-        if model_mae < baseline_mae:
-            reliability = (
-                "The model had lower MAE than the carry-forward baseline on the "
-                "chronological holdout. This is evaluation evidence, not a "
-                "confidence score."
-            )
-        else:
-            reliability = (
-                "The model did not improve MAE over the carry-forward baseline "
-                "on the chronological holdout; treat this forecast with caution."
-            )
     else:
-        reliability = (
-            "A carry-forward baseline is unavailable for this saved result; "
-            "the forecast has no calibrated confidence interval."
+        monitoring = (
+            "Continue routine monitoring and review recent measurements and "
+            "relevant process conditions."
         )
 
-    limitation = (
-        "No verified operating or regulatory thresholds are configured. This "
-        "comparison is not a compliance determination or an instruction to "
-        "change equipment settings."
+    process_review = (
+        "Review the relevant process conditions"
+        + (f": {', '.join(reviewed_features)}." if reviewed_features else ".")
     )
     return {
+        "status": status,
         "direction": direction,
-        "reliability": reliability,
-        "limitation": limitation,
-        "decision": decision,
-        "action": action,
+        "change": change,
+        "summary": summary,
+        "monitoring": monitoring,
+        "process_review": process_review,
+    }
+
+
+def build_metric_comparison(metrics):
+    metrics = metrics or {}
+    model_values = {
+        "MAE": finite_number(metrics.get("MAE")),
+        "RMSE": finite_number(metrics.get("RMSE")),
+        "R2": finite_number(metrics.get("R2")),
+    }
+    baseline_values = {
+        "MAE": finite_number(metrics.get("persistence_baseline_MAE")),
+        "RMSE": finite_number(metrics.get("persistence_baseline_RMSE")),
+        "R2": finite_number(metrics.get("persistence_baseline_R2")),
+    }
+    comparisons = {}
+    for metric, model_value in model_values.items():
+        baseline_value = baseline_values[metric]
+        if model_value is None or baseline_value is None:
+            comparisons[metric] = "Not available"
+        elif metric == "R2":
+            comparisons[metric] = (
+                "Model higher (preferred)"
+                if model_value > baseline_value
+                else "Baseline higher (preferred)"
+                if model_value < baseline_value
+                else "Equal"
+            )
+        else:
+            comparisons[metric] = (
+                "Model lower (preferred)"
+                if model_value < baseline_value
+                else "Baseline lower (preferred)"
+                if model_value > baseline_value
+                else "Equal"
+            )
+
+    if not all(
+        value is not None
+        for value in (*model_values.values(), *baseline_values.values())
+    ):
+        summary = "A complete model-versus-baseline comparison is not available."
+    else:
+        model_wins = sum(
+            comparisons[metric].startswith("Model")
+            for metric in ("MAE", "RMSE", "R2")
+        )
+        baseline_wins = sum(
+            comparisons[metric].startswith("Baseline")
+            for metric in ("MAE", "RMSE", "R2")
+        )
+        if model_wins == 3:
+            summary = "The model is better than the carry-forward baseline on all three reported metrics."
+        elif baseline_wins == 3:
+            summary = "The carry-forward baseline is better on all three reported metrics."
+        elif model_wins == 0 and baseline_wins == 0:
+            summary = "The model and carry-forward baseline have equal reported metrics."
+        else:
+            summary = (
+                "Results are mixed: compare each error metric and R² separately; "
+                "there is no single overall winner across these measures."
+            )
+    return {
+        "summary": summary,
+        "is_mixed": summary.startswith("Results are mixed"),
+        "rows": [
+            {
+                "name": metric,
+                "model": model_values[metric],
+                "baseline": baseline_values[metric],
+                "comparison": comparisons[metric],
+                "description": {
+                    "MAE": "Average absolute forecast error; lower is better.",
+                    "RMSE": "Error metric that penalizes larger misses more; lower is better.",
+                    "R2": "Variance explained against a mean prediction; higher is better, and negative is possible.",
+                }[metric],
+            }
+            for metric in ("MAE", "RMSE", "R2")
+        ],
+    }
+
+
+def build_target_history_preview(dataframe, target, max_points=500):
+    if target not in dataframe.columns:
+        return []
+    values = pd.to_numeric(dataframe[target], errors="coerce").replace(
+        [np.inf, -np.inf], np.nan
+    )
+    valid = values.notna()
+    if "record_time" in dataframe.columns:
+        timestamps = pd.to_datetime(dataframe["record_time"], errors="coerce")
+        valid &= timestamps.notna()
+        ordered = pd.DataFrame(
+            {"value": values[valid], "record_time": timestamps[valid]}
+        ).sort_values("record_time", kind="mergesort")
+    else:
+        ordered = pd.DataFrame({"value": values[valid]})
+    if ordered.empty:
+        return []
+    if len(ordered) > max_points:
+        positions = np.linspace(0, len(ordered) - 1, max_points, dtype=int)
+        ordered = ordered.iloc[positions]
+    preview = []
+    for _, row in ordered.iterrows():
+        item = {"value": float(row["value"])}
+        if "record_time" in ordered.columns:
+            item["record_time"] = row["record_time"].strftime("%Y-%m-%d %H:%M:%S")
+        preview.append(item)
+    return preview
+
+
+def build_forecast_charts(history, prediction_rows, predicted, target_label, unit, metrics):
+    chart_data = []
+    if not history:
+        history = [
+            {"value": row["actual"]}
+            for row in prediction_rows
+            if row.get("actual") is not None
+        ]
+    values = [item["value"] for item in history if item.get("value") is not None]
+    if not values:
+        return chart_data
+
+    def add_chart(title, draw):
+        figure, axis = plt.subplots(figsize=(8, 3.2))
+        draw(figure, axis)
+        axis.grid(axis="y", alpha=0.2)
+        figure.tight_layout()
+        buffer = io.BytesIO()
+        figure.savefig(buffer, format="png", dpi=110, bbox_inches="tight")
+        plt.close(figure)
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        chart_data.append(
+            {
+                "title": title,
+                "image": f"data:image/png;base64,{encoded}",
+            }
+        )
+
+    recent = values[-80:]
+    def draw_forecast(_, axis):
+        indices = np.arange(len(recent))
+        axis.plot(indices, recent, color="#2675a8", label="Observed historical values")
+        axis.scatter([len(recent) - 1], [recent[-1]], color="#185a82", zorder=3)
+        axis.plot(
+            [len(recent) - 1, len(recent)],
+            [recent[-1], predicted],
+            color="#d66a36",
+            linestyle="--",
+            marker="D",
+            markersize=6,
+            label="Next-record forecast",
+        )
+        axis.set_title("Recent measurements and next-record forecast")
+        axis.set_xlabel("Record order (forecast is next record only)")
+        axis.set_ylabel(f"{target_label}{f' ({unit})' if unit else ''}")
+        axis.legend(loc="best")
+
+    if finite_number(predicted) is not None:
+        add_chart("Recent measurements and next-record forecast", draw_forecast)
+
+    valid_rows = [
+        row
+        for row in prediction_rows
+        if row.get("actual") is not None and row.get("predicted") is not None
+    ]
+    if valid_rows:
+        sample_indices = np.linspace(
+            0, len(valid_rows) - 1, min(len(valid_rows), 1200), dtype=int
+        )
+        sampled = [valid_rows[index] for index in sample_indices]
+
+        def draw_holdout(_, axis):
+            indices = np.arange(len(sampled))
+            axis.plot(indices, [row["actual"] for row in sampled], label="Actual", color="#2675a8")
+            axis.plot(indices, [row["predicted"] for row in sampled], label="Model prediction", color="#d66a36")
+            axis.set_title("Chronological holdout: actual vs model prediction")
+            axis.set_xlabel("Chronological test record (sampled for display)")
+            axis.set_ylabel(f"{target_label}{f' ({unit})' if unit else ''}")
+            axis.legend(loc="best")
+
+        add_chart("Chronological holdout: actual vs model prediction", draw_holdout)
+
+    def draw_history(_, axis):
+        indices = np.arange(len(history))
+        axis.plot(indices, [item["value"] for item in history], color="#2675a8")
+        axis.set_title("Historical target trend")
+        axis.set_xlabel(
+            "Chronological record order"
+            if any(item.get("record_time") for item in history)
+            else "Record order"
+        )
+        axis.set_ylabel(f"{target_label}{f' ({unit})' if unit else ''}")
+
+    add_chart("Historical target trend", draw_history)
+
+    baseline_metrics = (
+        ("MAE", finite_number(metrics.get("MAE")), finite_number(metrics.get("persistence_baseline_MAE"))),
+        ("RMSE", finite_number(metrics.get("RMSE")), finite_number(metrics.get("persistence_baseline_RMSE"))),
+        ("R²", finite_number(metrics.get("R2")), finite_number(metrics.get("persistence_baseline_R2"))),
+    )
+    if all(model is not None and baseline is not None for _, model, baseline in baseline_metrics):
+        def draw_comparison(figure, _):
+            figure.clear()
+            axes = figure.subplots(1, 3)
+            for axis, (label, model_value, baseline_value) in zip(axes, baseline_metrics):
+                axis.bar(
+                    ["Model", "Carry-forward"],
+                    [model_value, baseline_value],
+                    color=["#2675a8", "#8b91a1"],
+                )
+                axis.set_title(label)
+                axis.set_ylabel("Metric value")
+                axis.tick_params(axis="x", labelrotation=25)
+                axis.axhline(0, color="#59657a", linewidth=0.8)
+                axis.grid(axis="y", alpha=0.2)
+            figure.suptitle("Model and carry-forward baseline")
+
+        add_chart("Model and carry-forward baseline comparison", draw_comparison)
+    return chart_data
+
+
+def build_result_presentation_context(
+    predicted,
+    latest_observed,
+    metrics,
+    target,
+    features,
+    prediction_rows,
+):
+    metrics = metrics or {}
+    advice = build_prediction_advice(
+        predicted,
+        latest_observed,
+        metrics,
+        target,
+        features,
+    )
+    change = advice["change"]
+    percentage_change = None
+    percentage_change_note = (
+        "Not shown because the parameter's ratio scale is unverified."
+    )
+    latest_number = finite_number(latest_observed)
+    if column_percentage_change_supported(target):
+        if latest_number is not None and latest_number > 0:
+            percentage_change = (
+                change / latest_number * 100 if change is not None else None
+            )
+            percentage_change_note = None
+        else:
+            percentage_change_note = (
+                "Not meaningful when the latest value is zero, negative, or unavailable."
+            )
+    unit = column_unit(target)
+    history = metrics.get("history_preview") or []
+    charts = (
+        build_forecast_charts(
+            history,
+            prediction_rows or [],
+            predicted,
+            column_display_label(target),
+            unit,
+            metrics,
+        )
+        if metrics.get("forecast_horizon_records") == 1
+        else []
+    )
+    return {
+        "advice": advice,
+        "advice_status_class": (
+            advice["status"].lower().replace(" - ", "-").replace(" ", "-")
+        ),
+        "unit": unit,
+        "change": change,
+        "percentage_change": percentage_change,
+        "percentage_change_note": percentage_change_note,
+        "direction": advice["direction"],
+        "metric_comparison": build_metric_comparison(metrics),
+        "result_charts": charts,
+        "evaluation_preview": (prediction_rows or [])[-20:],
+        "evaluation_preview_count": min(len(prediction_rows or []), 20),
     }
 
 
@@ -634,7 +913,15 @@ def prediction_results(request):
     }
     if workflow.prediction_id:
         prediction = workflow.prediction
-        return render(request, "results.html", {
+        presentation = build_result_presentation_context(
+            prediction.predicted_value,
+            prediction.evaluation.get("last_observed_value"),
+            prediction.evaluation,
+            prediction.target_column,
+            workflow.selected_features,
+            prediction.prediction_rows,
+        )
+        context = {
             "dataset": dataset, "model": workflow.model, "prediction": prediction,
             "predicted": prediction.predicted_value, "actual": prediction.actual_value,
             "metrics": prediction.evaluation, "target": prediction.target_column,
@@ -642,12 +929,10 @@ def prediction_results(request):
             "algorithm": workflow.model.get_algorithm_display(),
             "r2_percent": float(prediction.evaluation.get("R2") or 0) * 100,
             "last_observed": prediction.evaluation.get("last_observed_value"),
-            "advice": build_prediction_advice(
-                prediction.predicted_value,
-                prediction.evaluation.get("last_observed_value"),
-                prediction.evaluation,
-            ),
-        })
+            "features": workflow.selected_features,
+        }
+        context.update(presentation)
+        return render(request, "results.html", context)
     df = read_dataset(dataset.file)
     try:
         bundle, metrics, evaluation = train_next_record_regressor(
@@ -674,14 +959,33 @@ def prediction_results(request):
         model.model_file.save(f"model_{model.id}.joblib", ContentFile(buf.getvalue()), save=True)
 
         # Forecast the next record from the latest observed row.
-        cleaned = clean_dataset(df)
-        latest = cleaned.iloc[-1].to_dict()
+        history_preview = build_target_history_preview(df, settings_data["target"])
+        forecast_source = df.drop_duplicates().copy()
+        if "record_time" in forecast_source.columns:
+            forecast_source["record_time"] = pd.to_datetime(
+                forecast_source["record_time"], errors="coerce"
+            )
+            forecast_source = forecast_source.loc[
+                forecast_source["record_time"].notna()
+            ].sort_values("record_time", kind="mergesort")
+        observed_targets = pd.to_numeric(
+            forecast_source[settings_data["target"]], errors="coerce"
+        ).replace([np.inf, -np.inf], np.nan)
+        valid_targets = observed_targets.dropna()
+        if valid_targets.empty or forecast_source.empty:
+            raise ValueError("No valid observed target value is available for forecasting.")
+        latest = forecast_source.iloc[-1].to_dict()
+        last_observed = float(valid_targets.iloc[-1])
+        latest[settings_data["target"]] = last_observed
         predicted = predict_next_record(bundle, latest)
-        last_observed = float(latest[settings_data["target"]])
         metrics["last_observed_value"] = last_observed
+        metrics["history_preview"] = history_preview
         prediction_rows = evaluation.to_dict(orient="records")
         for row in prediction_rows:
             row["difference"] = float(row["actual"] - row["predicted"])
+            row["baseline_difference"] = float(
+                row["actual"] - row["baseline_predicted"]
+            )
         prediction = Prediction.objects.create(
             dataset=dataset, model=model, target_column=settings_data["target"],
             predicted_value=predicted, actual_value=None, created_by=request.user,
@@ -709,14 +1013,21 @@ def prediction_results(request):
             "target_label": column_display_label(settings_data["target"]),
             "metrics": metrics,
             "target": settings_data["target"],
-            "advice": build_prediction_advice(
-                predicted, last_observed, metrics
-            ),
             "algorithm": dict(MLModel.ALGORITHMS).get(settings_data["algorithm"], settings_data["algorithm"]),
             "prediction": prediction,
             "features": settings_data["features"],
             "r2_percent": float(metrics.get("R2") or 0) * 100,
         }
+        context.update(
+            build_result_presentation_context(
+                predicted,
+                last_observed,
+                metrics,
+                settings_data["target"],
+                settings_data["features"],
+                prediction_rows,
+            )
+        )
         return render(request, "results.html", context)
     except Exception as exc:
         messages.error(request, f"Prediction could not be generated: {exc}")
@@ -1110,7 +1421,25 @@ def prediction_view(request, prediction_id):
         pk=prediction_id,
         created_by=request.user,
     )
-    return render(request, "results.html", {
+    latest_observed = prediction.evaluation.get("last_observed_value")
+    if latest_observed is None:
+        latest_observed = prediction.actual_value
+    features = [
+        feature
+        for feature in (
+            prediction.model.feature_columns if prediction.model else []
+        )
+        if feature != f"{prediction.target_column}__previous_record"
+    ]
+    presentation = build_result_presentation_context(
+        prediction.predicted_value,
+        latest_observed,
+        prediction.evaluation,
+        prediction.target_column,
+        features,
+        prediction.prediction_rows,
+    )
+    context = {
         "dataset": prediction.dataset,
         "model": prediction.model,
         "prediction": prediction,
@@ -1121,13 +1450,11 @@ def prediction_view(request, prediction_id):
         "target_label": column_display_label(prediction.target_column),
         "algorithm": prediction.model.get_algorithm_display() if prediction.model else "—",
         "r2_percent": float(prediction.evaluation.get("R2") or 0) * 100,
-        "last_observed": prediction.evaluation.get("last_observed_value"),
-        "advice": build_prediction_advice(
-            prediction.predicted_value,
-            prediction.evaluation.get("last_observed_value"),
-            prediction.evaluation,
-        ),
-    })
+        "last_observed": latest_observed,
+        "features": features,
+    }
+    context.update(presentation)
+    return render(request, "results.html", context)
 
 @admin_required
 def admin_dashboard(request):

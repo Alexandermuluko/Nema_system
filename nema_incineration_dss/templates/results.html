@@ -1,45 +1,163 @@
 {% extends "base.html" %}
-{% block page_title %}Prediction Results{% endblock %}
+{% block title %}Forecast Results | NEMA Incineration DSS{% endblock %}
+{% block page_title %}Forecast Results{% endblock %}
 {% block content %}
-<div class="stepbar"><b>5</b> Prediction Results</div>
-<div class="panel">
-{% if metrics.forecast_horizon_records %}
-<h2>Next-record Forecast</h2>
-<div class="result-big"><span>{{ target_label|default:target }} ({{ target }})</span><b>{{ predicted|floatformat:3 }}</b></div>
-<p><b>Dataset:</b> {{ dataset.name }} · <b>Model:</b> {{ algorithm }} · <b>Target:</b> {{ target_label|default:target }} ({{ target }})</p>
-<p><b>Latest observed {{ target }}:</b> {{ last_observed|floatformat:3 }} · <b>Forecast:</b> next available record</p>
-{% else %}
-<h2>Saved Prediction Result</h2>
-<div class="result-big"><span>{{ target_label|default:target }} ({{ target }})</span><b>{{ predicted|floatformat:3 }}</b></div>
-<p><b>Dataset:</b> {{ dataset.name }} · <b>Model:</b> {{ algorithm }} · <b>Target:</b> {{ target_label|default:target }} ({{ target }}) · <b>Observed value:</b> {{ actual|floatformat:3 }}</p>
-{% endif %}
-<section class="advice-panel" aria-labelledby="advice-title">
-  <h3 id="advice-title">Decision-support advice</h3>
-  <div class="decision-card">
-    <span class="decision-label">Advisory decision</span>
-    <strong>{{ advice.decision }}</strong>
-    <p>{{ advice.action }}</p>
+<div class="forecast-results">
+  <div class="stepbar"><b>5</b> Prediction Results</div>
+  <header class="results-heading">
+    <div>
+      <p class="results-eyebrow">Environmental monitoring · decision support</p>
+      <h1>Next-record Forecast</h1>
+      <p class="results-intro">A one-step estimate from the selected dataset, with chronological holdout evaluation.</p>
+    </div>
+    <a class="btn outline" href="{% url 'predict' %}">Change forecast settings</a>
+  </header>
+
+  <section class="forecast-overview" aria-labelledby="forecast-target">
+    <div class="forecast-primary">
+      <span class="results-eyebrow">Forecast parameter</span>
+      <h2 id="forecast-target">{{ target_label|default:target }}</h2>
+      <p class="target-code">{{ target }}</p>
+      <div class="forecast-reading">
+        <span>Predicted next-record value</span>
+        <strong>{{ predicted|floatformat:6 }}{% if unit %}<small> {{ unit }}</small>{% endif %}</strong>
+        <span class="direction-pill direction-{{ direction|lower }}">{{ direction }}</span>
+      </div>
+    </div>
+    <dl class="forecast-details">
+      <div>
+        <dt>Latest observed</dt>
+        <dd>{% if last_observed != None %}{{ last_observed|floatformat:6 }}{% if unit %} {{ unit }}{% endif %}{% else %}Not available{% endif %}</dd>
+      </div>
+      <div>
+        <dt>Forecast change</dt>
+        <dd>{% if change != None %}{{ change|floatformat:6 }}{% if unit %} {{ unit }}{% endif %}{% else %}Not available{% endif %}</dd>
+      </div>
+      <div>
+        <dt>Change from latest value</dt>
+        <dd>{% if percentage_change != None %}{{ percentage_change|floatformat:2 }}%{% else %}{{ percentage_change_note }}{% endif %}</dd>
+      </div>
+      <div>
+        <dt>Forecast horizon</dt>
+        <dd>{% if metrics.forecast_horizon_records == 1 %}Next available record{% else %}Saved prediction{% endif %}</dd>
+      </div>
+      <div>
+        <dt>Model</dt>
+        <dd>{{ algorithm|default:"Not available" }}</dd>
+      </div>
+      <div>
+        <dt>Dataset</dt>
+        <dd>{{ dataset.name|default:"Not available" }}</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="advisory-panel advisory-{{ advice_status_class }}" aria-labelledby="advisory-heading">
+    <div class="advisory-header">
+      <div>
+        <p class="results-eyebrow">Forecast-based guidance · decision support</p>
+        <h2 id="advisory-heading">Officer advisory</h2>
+      </div>
+      <span class="advisory-status">{{ advice.status }}</span>
+    </div>
+    <div class="advisory-grid">
+      <article>
+        <h3>What the forecast indicates</h3>
+        <p>{{ advice.summary }}</p>
+      </article>
+      <article>
+        <h3>Suggested officer action</h3>
+        <p>{{ advice.monitoring }}</p>
+        <p>{{ advice.process_review }}</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="results-section" aria-labelledby="evaluation-heading">
+    <div class="section-heading">
+      <div>
+        <p class="results-eyebrow">Chronological holdout</p>
+        <h2 id="evaluation-heading">Model performance</h2>
+      </div>
+      <p>{{ metric_comparison.summary }}</p>
+    </div>
+    <div class="metric-card-grid">
+      {% for row in metric_comparison.rows %}
+      <article class="evaluation-card">
+        <div class="evaluation-card-heading">
+          <h3>{% if row.name == "R2" %}R²{% else %}{{ row.name }}{% endif %}</h3>
+          <span title="{{ row.description }}" aria-label="{{ row.description }}">i</span>
+        </div>
+        <p class="evaluation-value">{% if row.model != None %}{{ row.model|floatformat:6 }}{% else %}Not available{% endif %}</p>
+        <p class="evaluation-label">Selected model</p>
+        <p class="baseline-value">{% if row.baseline != None %}{{ row.baseline|floatformat:6 }}{% else %}Not available{% endif %}</p>
+        <p class="evaluation-label">Carry-forward baseline</p>
+        <p class="comparison-result">{{ row.comparison }}</p>
+        <p class="evaluation-description">{{ row.description }}</p>
+      </article>
+      {% endfor %}
+    </div>
+    <div class="evaluation-notes">
+      <p><strong>Evaluation method:</strong> chronological 80/20 holdout{% if metrics.testing_rows %}, {{ metrics.testing_rows }} test records{% endif %}. The model and carry-forward baseline are evaluated against the same target records.</p>
+      <p><strong>Validation preprocessing:</strong> {{ metrics.validation_preprocessing|default:"Not recorded for this saved evaluation." }}.</p>
+      <p><strong>Scale:</strong> {{ metrics.target_scale|default:"Metric scale is not recorded for this saved result." }}</p>
+      {% if metrics.R2 != None and metrics.R2 < 0 %}
+      <p class="negative-r2-note"><strong>Interpretation:</strong> negative holdout R² means this model performed worse than predicting the holdout mean. Small absolute errors do not by themselves indicate a reliable forecast; R² reflects error relative to the variation in the test values.</p>
+      {% endif %}
+      {% if metric_comparison.is_mixed %}
+      <p>Metric results are mixed. A lower MAE or RMSE and a higher R² describe different aspects of performance, so no single overall winner is claimed.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if result_charts %}
+  <section class="results-section" aria-labelledby="charts-heading">
+    <div class="section-heading">
+      <div>
+        <p class="results-eyebrow">Visual review</p>
+        <h2 id="charts-heading">Forecast and evaluation charts</h2>
+      </div>
+      <p>Historical data and the next-record estimate are shown separately; the forecast is not an extended future projection.</p>
+    </div>
+    <div class="results-chart-grid">
+      {% for chart in result_charts %}
+      <figure class="results-chart">
+        <figcaption>{{ chart.title }}</figcaption>
+        <img src="{{ chart.image }}" alt="{{ chart.title }} for {{ target_label|default:target }}">
+      </figure>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <details class="evaluation-details">
+    <summary>View chronological holdout records{% if evaluation_preview_count %} (latest {{ evaluation_preview_count }}){% endif %}</summary>
+    <p class="evaluation-detail-note">The table is a recent preview of the evaluation records. Differences are actual minus predicted.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Record time</th><th>Actual{% if unit %} ({{ unit }}){% endif %}</th><th>Model prediction</th><th>Carry-forward baseline</th><th>Model difference</th></tr>
+        </thead>
+        <tbody>
+          {% for row in evaluation_preview %}
+          <tr>
+            <td>{{ row.record_time|default:forloop.counter }}</td>
+            <td>{{ row.actual|floatformat:6 }}</td>
+            <td>{{ row.predicted|floatformat:6 }}</td>
+            <td>{% if row.baseline_predicted != None %}{{ row.baseline_predicted|floatformat:6 }}{% else %}Not available{% endif %}</td>
+            <td>{{ row.difference|floatformat:6 }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5">No evaluation records are available for this saved result.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <div class="button-row">
+    <a class="btn outline" href="{% url 'predict' %}">Back to prediction settings</a>
+    <a class="btn primary" href="{% url 'visualize' %}">Open visualizations</a>
   </div>
-  <p>{{ advice.direction }}</p>
-  <p>{{ advice.reliability }}</p>
-  <p class="note">{{ advice.limitation }}</p>
-</section>
-<div class="metrics-row">
-  <div><span>MAE</span><b>{{ metrics.MAE|floatformat:4 }}</b></div>
-  <div><span>RMSE</span><b>{{ metrics.RMSE|floatformat:4 }}</b></div>
-  <div><span>R² variance explained</span><b>{{ r2_percent|floatformat:1 }}%</b></div>
-  <div><span>Baseline R²</span><b>{% if metrics.persistence_baseline_R2 != None %}{{ metrics.persistence_baseline_R2|floatformat:4 }}{% else %}N/A{% endif %}</b></div>
-</div>
-{% if metrics.forecast_horizon_records %}
-<p class="note">Metrics are from a chronological 80/20 holdout. The carry-forward baseline R² is {{ metrics.persistence_baseline_R2|floatformat:4 }}. R² is a regression metric showing variance explained, not classification accuracy or a guarantee of operational performance.</p>
-<h3>Next-record Actual vs Predicted Holdout</h3>
-{% else %}
-<p class="note">This saved result used the earlier same-record evaluation. R² is a regression metric showing variance explained, not classification accuracy.</p>
-<h3>Actual vs Predicted Evaluation</h3>
-{% endif %}
-<div class="table-scroll"><table><thead><tr><th>Test Record</th><th>Actual Value</th><th>Predicted Value</th><th>Difference</th></tr></thead><tbody>
-{% for row in prediction.prediction_rows %}<tr><td>{{ forloop.counter }}</td><td>{{ row.actual|floatformat:4 }}</td><td>{{ row.predicted|floatformat:4 }}</td><td>{{ row.difference|floatformat:4 }}</td></tr>{% empty %}<tr><td colspan="4">No evaluation rows available.</td></tr>{% endfor %}
-</tbody></table></div>
-<div class="button-row"><a class="btn outline" href="{% url 'predict' %}">Back to Prediction Settings</a><a class="btn primary" href="{% url 'visualize' %}">View Visualization</a></div>
 </div>
 {% endblock %}

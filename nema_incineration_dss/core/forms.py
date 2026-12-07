@@ -1,4 +1,5 @@
 import json
+import math
 from functools import lru_cache
 
 from django import forms
@@ -19,6 +20,29 @@ def _column_mapping():
 
 def column_display_label(column):
     return _column_mapping().get(column, {}).get("label", column)
+
+
+def column_unit(column):
+    unit = _column_mapping().get(column, {}).get("unit")
+    return unit.strip() if isinstance(unit, str) and unit.strip() else None
+
+
+def column_percentage_change_supported(column):
+    return _column_mapping().get(column, {}).get("percentage_change_supported") is True
+
+
+def column_monitoring_limits(column):
+    limits = _column_mapping().get(column, {}).get("monitoring_limits", {})
+    if not isinstance(limits, dict):
+        return {}
+    return {
+        key: float(value)
+        for key, value in limits.items()
+        if key in {"lower", "upper"}
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    }
 
 
 class UploadDatasetForm(forms.Form):

@@ -186,7 +186,9 @@ def train_regressor(df, target, features, algorithm):
 
 
 def train_next_record_regressor(df, target, features, algorithm):
-    work = clean_dataset(df)
+    work = df.copy()
+    work.columns = [str(column).strip() for column in work.columns]
+    work = work.drop_duplicates()
     if target not in work.columns:
         raise ValueError("Target column not found.")
 
@@ -195,23 +197,42 @@ def train_next_record_regressor(df, target, features, algorithm):
     ))
     if not features:
         raise ValueError("Select at least one feature other than the target.")
-    if any(not pd.api.types.is_numeric_dtype(work[feature]) for feature in features):
-        raise ValueError("Next-record forecasting requires numeric input features.")
-    if not pd.api.types.is_numeric_dtype(work[target]):
-        raise ValueError("The target column must be numeric.")
-
-    lag_feature = f"{target}__previous_record"
-    if lag_feature in work.columns:
-        raise ValueError("Target column conflicts with the generated lag feature.")
+    if "record_time" in work.columns:
+        work["record_time"] = pd.to_datetime(work["record_time"], errors="coerce")
+        work = work.loc[work["record_time"].notna()].sort_values(
+            "record_time", kind="mergesort"
+        )
+        work = work.reset_index(drop=True)
+    if work.empty:
+        raise ValueError("No rows with valid timestamps are available for forecasting.")
 
     target_values = pd.to_numeric(work[target], errors="coerce")
+    feature_values = pd.DataFrame(index=work.index)
+    for feature in features:
+        values = pd.to_numeric(work[feature], errors="coerce")
+        values = values.replace([np.inf, -np.inf], np.nan)
+        if values.notna().sum() == 0:
+            raise ValueError(f"Input feature '{feature}' has no numeric values.")
+        feature_values[feature] = values
+    target_values = target_values.replace([np.inf, -np.inf], np.nan)
+    if target_values.notna().sum() < 5:
+        raise ValueError("At least 5 valid target records are required.")
+
+    lag_feature = f"{target}__previous_record"
+    if lag_feature in features or lag_feature in work.columns:
+        raise ValueError("Target column conflicts with the generated lag feature.")
+
     next_target = target_values.shift(-1)
     valid = target_values.notna() & next_target.notna()
     raw_features = [lag_feature, *features]
-    X = work.loc[valid, features].copy()
+    X = feature_values.loc[valid].copy()
     X.insert(0, lag_feature, target_values.loc[valid])
-    X = X.replace([np.inf, -np.inf], np.nan).fillna(0)
     y = next_target.loc[valid]
+    next_record_time = (
+        work["record_time"].shift(-1).loc[valid]
+        if "record_time" in work.columns
+        else None
+    )
 
     if len(y) < 5:
         raise ValueError("At least 5 adjacent valid target records are required.")
@@ -236,6 +257,15 @@ def train_next_record_regressor(df, target, features, algorithm):
 
     train_X, test_X = X.iloc[:split], X.iloc[split:]
     train_y, test_y = y.iloc[:split], y.iloc[split:]
+    training_imputation = train_X.median()
+    if training_imputation.isna().any():
+        empty_features = training_imputation[training_imputation.isna()].index.tolist()
+        raise ValueError(
+            "Training data has no usable values for input feature(s): "
+            + ", ".join(empty_features)
+        )
+    train_X = train_X.fillna(training_imputation)
+    test_X = test_X.fillna(training_imputation)
     validation_scaler = StandardScaler().fit(train_X)
     validation_model = create_model()
     validation_train_X = pd.DataFrame(
@@ -250,7 +280,7 @@ def train_next_record_regressor(df, target, features, algorithm):
     )
     validation_model.fit(validation_train_X, train_y)
     test_predictions = validation_model.predict(validation_test_X)
-    persistence_predictions = test_X[lag_feature].to_numpy()
+    persistence_predictions = X.iloc[split:][lag_feature].to_numpy()
     metrics = {
         "MAE": float(mean_absolute_error(test_y, test_predictions)),
         "RMSE": float(np.sqrt(mean_squared_error(test_y, test_predictions))),
@@ -269,12 +299,26 @@ def train_next_record_regressor(df, target, features, algorithm):
         "prediction_mode": "next_record",
         "forecast_horizon_records": 1,
         "validation_strategy": "chronological_80_20",
+        "validation_preprocessing": (
+            "Median imputation and feature scaling fitted on training rows only"
+        ),
+        "target_scale": "original dataset scale; target is not transformed",
     }
 
-    scaler = StandardScaler().fit(X)
+    final_imputation = X.median()
+    if final_imputation.isna().any():
+        empty_features = final_imputation[final_imputation.isna()].index.tolist()
+        raise ValueError(
+            "Training data has no usable values for input feature(s): "
+            + ", ".join(empty_features)
+        )
+    final_X = X.fillna(final_imputation)
+    scaler = StandardScaler().fit(final_X)
     model = create_model()
     model.fit(
-        pd.DataFrame(scaler.transform(X), columns=raw_features, index=X.index),
+        pd.DataFrame(
+            scaler.transform(final_X), columns=raw_features, index=X.index
+        ),
         y,
     )
     bundle = {
@@ -283,6 +327,7 @@ def train_next_record_regressor(df, target, features, algorithm):
         "raw_features": raw_features,
         "numeric_features": raw_features,
         "scaler": scaler,
+        "imputation_values": final_imputation.to_dict(),
         "target": target,
         "target_lag_feature": lag_feature,
         "selected_features": features,
@@ -290,9 +335,17 @@ def train_next_record_regressor(df, target, features, algorithm):
         "forecast_horizon_records": 1,
         "metrics": metrics,
     }
-    evaluation = pd.DataFrame(
-        {"actual": test_y.to_numpy(), "predicted": test_predictions}
-    )
+    evaluation_data = {
+        "actual": test_y.to_numpy(),
+        "predicted": test_predictions,
+        "baseline_predicted": persistence_predictions,
+    }
+    if next_record_time is not None:
+        evaluation_data["record_time"] = (
+            next_record_time.iloc[split:].dt.strftime("%Y-%m-%d %H:%M:%S").to_numpy()
+        )
+    evaluation = pd.DataFrame(evaluation_data)
+    evaluation.attrs["training_imputation_values"] = training_imputation.to_dict()
     return bundle, metrics, evaluation
 
 
@@ -312,8 +365,13 @@ def predict_one(bundle, row):
     frame = pd.DataFrame([row])
     for col in raw_features:
         if col not in frame.columns:
-            frame[col] = 0
+            frame[col] = np.nan if bundle.get("imputation_values") else 0
     frame = frame[raw_features].copy()
+    imputation_values = bundle.get("imputation_values", {})
+    for col, value in imputation_values.items():
+        if col in frame.columns:
+            frame[col] = pd.to_numeric(frame[col], errors="coerce")
+            frame[col] = frame[col].replace([np.inf, -np.inf], np.nan).fillna(value)
     categorical = [c for c in frame.columns if not pd.api.types.is_numeric_dtype(frame[c])]
     numeric = [c for c in frame.columns if c not in categorical]
     frame = pd.get_dummies(frame, columns=categorical, dummy_na=True)

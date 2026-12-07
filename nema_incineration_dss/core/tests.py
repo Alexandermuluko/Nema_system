@@ -20,7 +20,11 @@ from .ml import (
     train_regressor,
 )
 from .models import AuditEvent, Dataset, Prediction, UserProfile, Workflow
-from .views import build_prediction_advice
+from .views import (
+    build_metric_comparison,
+    build_prediction_advice,
+    build_result_presentation_context,
+)
 
 
 class NonSeekableStream(io.BytesIO):
@@ -58,38 +62,190 @@ class VercelAllowedHostsTests(SimpleTestCase):
 
 
 class PredictionAdviceTests(SimpleTestCase):
-    def test_advice_reports_direction_and_baseline_comparison_without_claiming_confidence(self):
+    def test_advice_explains_target_forecast_and_selected_process_conditions(self):
         advice = build_prediction_advice(
             12.0,
             10.0,
             {
                 "MAE": 1.0,
-                "persistence_baseline_MAE": 1.5,
+                "RMSE": 1.2,
                 "R2": 0.7,
+                "persistence_baseline_MAE": 1.5,
+                "persistence_baseline_RMSE": 1.7,
+                "persistence_baseline_R2": 0.3,
             },
+            "co_a",
+            ["hcl_a", "f051_sp_int"],
         )
 
-        self.assertIn("above the latest observed value", advice["direction"])
-        self.assertEqual(advice["decision"], "MONITOR UPWARD TREND")
-        self.assertIn("Review", advice["action"])
-        self.assertIn("lower MAE than the carry-forward baseline", advice["reliability"])
-        self.assertIn("not a confidence score", advice["reliability"])
-        self.assertIn("No verified operating or regulatory thresholds", advice["limitation"])
+        self.assertIn("Carbon monoxide concentration may increase", advice["summary"])
+        self.assertIn("may increase at the next available record", advice["summary"])
+        self.assertIn("closer monitoring may be necessary", advice["monitoring"])
+        self.assertIn("Hydrogen chloride concentration", advice["process_review"])
+        self.assertIn("Grate speed / F051 setting", advice["process_review"])
+        self.assertNotIn("baseline", str(advice).lower())
+        self.assertNotIn("r²", str(advice).lower())
 
-    def test_advice_cautions_when_model_does_not_beat_baseline(self):
+    def test_advice_does_not_explain_model_metrics_or_baseline(self):
         advice = build_prediction_advice(
-            8.0,
+            7.5,
             10.0,
             {
                 "MAE": 2.0,
-                "persistence_baseline_MAE": 1.0,
+                "RMSE": 2.2,
                 "R2": 0.2,
+                "persistence_baseline_MAE": 1.0,
+                "persistence_baseline_RMSE": 1.2,
+                "persistence_baseline_R2": 0.1,
             },
         )
 
-        self.assertIn("below the latest observed value", advice["direction"])
-        self.assertIn("did not improve MAE", advice["reliability"])
-        self.assertEqual(advice["decision"], "CAUTION - VERIFY")
+        self.assertIn("may decrease", advice["summary"])
+        self.assertEqual(advice["status"], "MONITOR")
+        self.assertIn("closer monitoring may be necessary", advice["monitoring"])
+        self.assertNotIn("reliability", advice)
+        self.assertNotIn("limitation", advice)
+
+    def test_advice_marks_unchanged_forecast_as_information(self):
+        advice = build_prediction_advice(
+            10.0,
+            10.0,
+            {
+                "MAE": 1.0,
+                "RMSE": 1.1,
+                "R2": 0.5,
+                "persistence_baseline_MAE": 1.2,
+                "persistence_baseline_RMSE": 1.4,
+                "persistence_baseline_R2": 0.3,
+            },
+            "co_a",
+        )
+
+        self.assertIn("remain close to the latest observed value", advice["summary"])
+        self.assertEqual(advice["status"], "INFORMATION")
+        self.assertIn("Continue routine monitoring", advice["monitoring"])
+
+    def test_negative_r2_does_not_add_model_weakness_to_advice(self):
+        advice = build_prediction_advice(
+            1.0003,
+            1.0,
+            {
+                "MAE": 0.0002,
+                "RMSE": 0.0004,
+                "R2": -0.151,
+                "persistence_baseline_MAE": 0.0003,
+                "persistence_baseline_RMSE": 0.0005,
+                "persistence_baseline_R2": -0.6131,
+            },
+        )
+
+        self.assertEqual(advice["status"], "MONITOR")
+        self.assertNotIn("negative", str(advice).lower())
+        self.assertNotIn("r²", str(advice).lower())
+
+    def test_missing_baseline_metrics_do_not_affect_officer_advice(self):
+        advice = build_prediction_advice(
+            2.0,
+            1.0,
+            {"MAE": 0.2, "RMSE": 0.3, "R2": 0.5},
+        )
+
+        self.assertEqual(advice["status"], "MONITOR")
+        self.assertNotIn("baseline", str(advice).lower())
+
+    def test_configured_limit_breach_requires_verification_without_metrics(self):
+        advice = build_prediction_advice(
+            2.0,
+            1.0,
+            {},
+            limits={"upper": 1.5},
+        )
+
+        self.assertEqual(advice["status"], "CAUTION - VERIFY")
+        self.assertNotIn("baseline", str(advice).lower())
+
+    def test_model_and_baseline_tradeoffs_are_reported_as_mixed(self):
+        comparison = build_metric_comparison(
+            {
+                "MAE": 2.0,
+                "RMSE": 1.0,
+                "R2": 0.6,
+                "persistence_baseline_MAE": 1.0,
+                "persistence_baseline_RMSE": 2.0,
+                "persistence_baseline_R2": 0.4,
+            }
+        )
+
+        self.assertIn("Results are mixed", comparison["summary"])
+        self.assertEqual(comparison["rows"][0]["comparison"], "Baseline lower (preferred)")
+        self.assertEqual(comparison["rows"][2]["comparison"], "Model higher (preferred)")
+
+    def test_percent_change_is_not_shown_for_a_zero_latest_value(self):
+        with patch(
+            "core.forms._column_mapping",
+            return_value={"co_a": {"percentage_change_supported": True}},
+        ):
+            presentation = build_result_presentation_context(
+                1.0,
+                0.0,
+                {
+                    "MAE": 0.2,
+                    "RMSE": 0.3,
+                    "R2": 0.5,
+                    "persistence_baseline_MAE": 0.3,
+                    "persistence_baseline_RMSE": 0.4,
+                    "persistence_baseline_R2": 0.2,
+                },
+                "co_a",
+                [],
+                [],
+            )
+
+        self.assertIsNone(presentation["percentage_change"])
+        self.assertIn("latest value is zero", presentation["percentage_change_note"])
+
+    def test_percent_change_requires_ratio_scale_metadata(self):
+        presentation = build_result_presentation_context(
+            12.0,
+            10.0,
+            {
+                "MAE": 0.2,
+                "RMSE": 0.3,
+                "R2": 0.5,
+                "persistence_baseline_MAE": 0.3,
+                "persistence_baseline_RMSE": 0.4,
+                "persistence_baseline_R2": 0.2,
+            },
+            "co_a",
+            [],
+            [],
+        )
+
+        self.assertIsNone(presentation["percentage_change"])
+        self.assertIn("ratio scale is unverified", presentation["percentage_change_note"])
+
+    def test_percent_change_is_calculated_for_verified_ratio_scale(self):
+        with patch(
+            "core.forms._column_mapping",
+            return_value={"co_a": {"percentage_change_supported": True}},
+        ):
+            presentation = build_result_presentation_context(
+                12.0,
+                10.0,
+                {
+                    "MAE": 0.2,
+                    "RMSE": 0.3,
+                    "R2": 0.5,
+                    "persistence_baseline_MAE": 0.3,
+                    "persistence_baseline_RMSE": 0.4,
+                    "persistence_baseline_R2": 0.2,
+                },
+                "co_a",
+                [],
+                [],
+            )
+
+        self.assertEqual(presentation["percentage_change"], 20.0)
 
 
 class DemoDatasetTests(SimpleTestCase):
@@ -205,6 +361,56 @@ class DemoDatasetTests(SimpleTestCase):
             predict_next_record(bundle, dataframe.iloc[-1].to_dict()),
             30.0,
             places=5,
+        )
+        self.assertEqual(
+            evaluation["baseline_predicted"].tolist(),
+            dataframe["co_a"].iloc[23:-1].tolist(),
+        )
+        actual = evaluation["actual"].tolist()
+        predictions = evaluation["predicted"].tolist()
+        absolute_errors = [
+            abs(actual_value - predicted_value)
+            for actual_value, predicted_value in zip(actual, predictions)
+        ]
+        squared_errors = [
+            (actual_value - predicted_value) ** 2
+            for actual_value, predicted_value in zip(actual, predictions)
+        ]
+        self.assertAlmostEqual(
+            metrics["MAE"], sum(absolute_errors) / len(actual)
+        )
+        self.assertAlmostEqual(
+            metrics["RMSE"], (sum(squared_errors) / len(actual)) ** 0.5
+        )
+
+    def test_next_record_validation_imputation_is_fitted_on_training_rows_only(self):
+        feature_values = [1.0] * 24 + [1000.0] * 6
+        feature_values[24] = float("nan")
+        dataframe = pd.DataFrame({
+            "record_time": pd.date_range("2024-01-01", periods=30, freq="s"),
+            "co_a": [100.0 + index for index in range(30)],
+            "hcl_a": feature_values,
+        })
+
+        _, metrics, evaluation = train_next_record_regressor(
+            dataframe,
+            "co_a",
+            ["hcl_a"],
+            "LINEAR_REGRESSION",
+        )
+
+        self.assertEqual(metrics["training_rows"], 23)
+        self.assertEqual(
+            evaluation.attrs["training_imputation_values"]["hcl_a"],
+            1.0,
+        )
+        self.assertEqual(
+            evaluation["actual"].tolist(),
+            dataframe["co_a"].iloc[24:].tolist(),
+        )
+        self.assertEqual(
+            evaluation["baseline_predicted"].tolist(),
+            dataframe["co_a"].iloc[23:-1].tolist(),
         )
 
 
@@ -466,12 +672,17 @@ class LoginAndNavigationTests(TestCase):
         )
         self.assertContains(
             self.client.get(reverse("prediction_results")),
-            "Decision-support advice",
+            "Forecast-based guidance",
         )
-        self.assertContains(
+        self.assertNotContains(
             self.client.get(reverse("prediction_results")),
             "not a compliance determination",
         )
+        results_response = self.client.get(reverse("prediction_results"))
+        self.assertContains(results_response, "Carry-forward baseline")
+        self.assertContains(results_response, "Model performance")
+        self.assertContains(results_response, "Forecast and evaluation charts")
+        self.assertContains(results_response, "Next-record Forecast")
         self.assertTrue(workflow.model.model_file)
         self.assertTrue(
             workflow.model.model_file.storage.exists(workflow.model.model_file.name)
