@@ -15,15 +15,16 @@
   <div class="stat purple"><small>Reports</small><b>{{ reports }}</b></div>
   <div class="stat orange"><small>Alerts</small><b>{{ alerts }}</b></div>
 </div>
-<div class="panel"><h3>Recent Activity</h3>
-{% for p in recent %}<div class="activity"><span>Prediction for {{ p.target_column }} · {{ p.dataset.name }}</span><small>{{ p.created_at|date:"d M Y H:i" }}</small></div>{% empty %}<div class="empty">No prediction activity yet.</div>{% endfor %}
+<div class="panel officer-activity-panel"><div class="admin-section-heading"><div><h2>Recent Activity</h2><p>Your datasets, forecasts, reports, and workflow updates.</p></div><a class="btn outline" href="{% url 'history' %}">Prediction history</a></div>
+{% for activity in recent_activities %}<div class="admin-activity-row"><div><strong>{{ activity.title }}</strong><span>{{ activity.description }}</span></div><time datetime="{{ activity.created_at|date:'c' }}">{{ activity.created_at|date:"d M Y H:i" }}</time><a class="btn outline" href="{{ activity.url }}">{{ activity.action }}</a></div>{% empty %}<div class="empty">No activity yet. Start by adding your measurement data.</div>{% endfor %}
 </div>
 <div class="quick-grid">
-  <div class="quick">Latest prediction: {% if latest_prediction %}{% if latest_prediction.evaluation.forecast_horizon_records %}Next-record forecast{% else %}Same-record estimate{% endif %} · {{ latest_prediction.target_column }} = {{ latest_prediction.predicted_value|floatformat:3 }} · {{ latest_prediction.model.get_algorithm_display }} · R² variance explained {{ latest_prediction.evaluation.R2|floatformat:3 }}{% else %}Not generated yet{% endif %}</div>
-  <div class="quick">Latest report: {% if latest_report %}<a href="{% url 'report_preview' latest_report.id %}">{{ latest_report.title }}</a>{% else %}Not generated yet{% endif %}</div>
+  <a class="quick" href="{% if latest_prediction %}{% url 'prediction_view' latest_prediction.id %}{% else %}{% url 'predict' %}{% endif %}">Latest prediction: {% if latest_prediction %}{% if latest_prediction.evaluation.forecast_horizon_records %}Next-record forecast{% else %}Same-record estimate{% endif %} · {{ latest_prediction.target_column }} = {{ latest_prediction.predicted_value|floatformat:3 }} · {{ latest_prediction.model.get_algorithm_display }}{% else %}Not generated yet — configure a prediction{% endif %}</a>
+  <a class="quick" href="{% if latest_report %}{% url 'report_preview' latest_report.id %}{% else %}{% url 'reports' %}{% endif %}">Latest report: {% if latest_report %}{{ latest_report.title }}{% else %}Not generated yet — open reports{% endif %}</a>
 </div>
 <div class="quick-grid">
 <a class="quick" href="{% url 'upload' %}">Upload historical incineration data →</a>
+<a class="quick" href="{% url 'manual_data_entry' %}">Enter measurements manually →</a>
 <a class="quick" href="{% url 'predict' %}">Configure a prediction →</a>
 <a class="quick" href="{% url 'reports' %}">Generate monitoring report →</a>
 </div>

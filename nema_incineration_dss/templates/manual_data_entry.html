@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}Enter Measurements | NEMA Incineration DSS{% endblock %}
+{% block page_title %}Manual Data Entry{% endblock %}
+{% block content %}
+<div class="stepbar">Data workflow / Enter measurements</div>
+<div class="panel manual-entry-panel">
+  <h1>Enter Incineration Measurements</h1>
+  <p>Choose at least two process parameters, then enter at least five timestamped records. Values are saved as a dataset and can continue through the existing forecast workflow.</p>
+  <form method="post" id="manual-entry-form">
+    {% csrf_token %}
+    <fieldset class="manual-column-picker">
+      <legend>Process parameters</legend>
+      <div class="manual-column-grid">
+        {% for column in process_columns %}
+        <label>
+          <input type="checkbox" name="columns" value="{{ column.name }}"
+                 data-label="{{ column.label }}"
+                 {% if column.name in selected_columns %}checked{% endif %}>
+          <span>{{ column.label }} <small>({{ column.name }})</small></span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="manual-table-heading">
+      <div>
+        <h2>Measurement records</h2>
+        <p>Enter the measurement time and numeric value for each selected parameter.</p>
+      </div>
+      <button class="btn outline" type="button" id="add-measurement-row">Add record</button>
+    </div>
+    <p id="manual-entry-status" class="manual-entry-status" aria-live="polite"></p>
+    <div class="table-scroll manual-entry-table-scroll">
+      <table class="manual-entry-table">
+        <thead><tr id="manual-entry-head"></tr></thead>
+        <tbody id="manual-entry-rows"></tbody>
+      </table>
+    </div>
+    <input type="hidden" name="row_count" id="manual-row-count" value="{{ submitted_row_count }}">
+    <div class="button-row">
+      <a class="btn outline" href="{% if request.user.is_superuser or request.user.profile.role == 'ADMINISTRATOR' %}{% url 'admin_dashboard' %}{% else %}{% url 'dashboard' %}{% endif %}">Back to Dashboard</a>
+      <button class="btn primary" type="submit">Save Measurements</button>
+    </div>
+  </form>
+</div>
+{{ submitted_rows|json_script:"manual-submitted-rows" }}
+<script>
+(() => {
+  const form = document.getElementById("manual-entry-form");
+  const head = document.getElementById("manual-entry-head");
+  const body = document.getElementById("manual-entry-rows");
+  const rowCountInput = document.getElementById("manual-row-count");
+  const status = document.getElementById("manual-entry-status");
+  const addButton = document.getElementById("add-measurement-row");
+  const state = JSON.parse(
+    document.getElementById("manual-submitted-rows").textContent
+  );
+  const now = new Date();
+  const defaultTimestamp = index => {
+    const timestamp = new Date(now);
+    timestamp.setMinutes(timestamp.getMinutes() + index * 5);
+    timestamp.setMinutes(timestamp.getMinutes() - timestamp.getTimezoneOffset());
+    return timestamp.toISOString().slice(0, 16);
+  };
+
+  const selectedColumns = () => Array.from(
+    form.querySelectorAll('input[name="columns"]:checked')
+  ).map(input => ({ name: input.value, label: input.dataset.label }));
+
+  const saveVisibleValues = () => {
+    body.querySelectorAll("tr").forEach((row, index) => {
+      state[index] = state[index] || {};
+      row.querySelectorAll("input").forEach(input => {
+        state[index][input.dataset.column] = input.value;
+      });
+    });
+  };
+
+  const render = (saveValues = true) => {
+    if (saveValues) saveVisibleValues();
+    const columns = selectedColumns();
+    head.replaceChildren();
+    body.replaceChildren();
+    const timeHeading = document.createElement("th");
+    timeHeading.textContent = "Measurement date and time";
+    head.appendChild(timeHeading);
+    columns.forEach(column => {
+      const th = document.createElement("th");
+      th.textContent = column.label;
+      head.appendChild(th);
+    });
+    const actionHeading = document.createElement("th");
+    actionHeading.textContent = "Action";
+    head.appendChild(actionHeading);
+    state.forEach((values, index) => {
+      const row = document.createElement("tr");
+      const timeCell = document.createElement("td");
+      const timeInput = document.createElement("input");
+      timeInput.type = "datetime-local";
+      timeInput.required = true;
+      timeInput.name = `row_${index}_record_time`;
+      timeInput.dataset.column = "record_time";
+      timeInput.value = values.record_time || defaultTimestamp(index);
+      timeCell.appendChild(timeInput);
+      row.appendChild(timeCell);
+      columns.forEach(column => {
+        const cell = document.createElement("td");
+        const input = document.createElement("input");
+        input.type = "number";
+        input.step = "any";
+        input.required = true;
+        input.inputMode = "decimal";
+        input.name = `row_${index}_${column.name}`;
+        input.dataset.column = column.name;
+        input.setAttribute("aria-label", `${column.label}, record ${index + 1}`);
+        input.value = values[column.name] || "";
+        cell.appendChild(input);
+        row.appendChild(cell);
+      });
+      const actionCell = document.createElement("td");
+      const removeButton = document.createElement("button");
+      removeButton.type = "button";
+      removeButton.className = "link-button";
+      removeButton.textContent = "Remove";
+      removeButton.disabled = state.length <= 5;
+      removeButton.addEventListener("click", () => {
+        if (state.length > 5) {
+          saveVisibleValues();
+          state.splice(index, 1);
+          render(false);
+        }
+      });
+      actionCell.appendChild(removeButton);
+      row.appendChild(actionCell);
+      body.appendChild(row);
+    });
+    rowCountInput.value = state.length;
+    status.textContent = `${state.length} record${state.length === 1 ? "" : "s"} · select at least two process parameters`;
+  };
+
+  if (!Array.isArray(state) || state.length === 0) {
+    for (let index = 0; index < Math.max(5, Number(rowCountInput.value) || 5); index += 1) {
+      state.push({});
+    }
+  }
+  form.querySelectorAll('input[name="columns"]').forEach(input => {
+    input.addEventListener("change", render);
+  });
+  addButton.addEventListener("click", () => {
+    if (state.length >= 2000) {
+      status.textContent = "Maximum of 2,000 records reached.";
+      return;
+    }
+    state.push({});
+    render();
+  });
+  form.addEventListener("submit", event => {
+    if (selectedColumns().length < 2) {
+      event.preventDefault();
+      status.textContent = "Select at least two process parameters before saving.";
+    }
+  });
+  render();
+})();
+</script>
+{% endblock %}

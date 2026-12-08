@@ -102,6 +102,40 @@ label{display:block;margin:12px 0 6px;color:#344057;font-weight:650}input,select
 @media(max-width:850px){.forecast-overview{grid-template-columns:1fr}.forecast-details{gap:0 18px}.section-heading{align-items:flex-start;flex-direction:column}.section-heading>p{text-align:left}.metric-card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.results-heading{flex-direction:column}.results-heading .btn{width:100%}.forecast-overview{gap:14px;padding:17px}.forecast-details{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}.forecast-details>div{padding:10px 0}.forecast-details dd{font-size:13px}.advisory-header{align-items:flex-start;flex-direction:column}.advisory-grid,.results-chart-grid{grid-template-columns:1fr}.metric-card-grid{grid-template-columns:1fr}.evaluation-card{padding:15px}.results-chart{padding:9px}.advisory-panel{padding:16px}.advisory-summary{font-size:14px}}
 
+/* Admin activity feed and manual measurement entry */
+.admin-cards>a.stat{display:block;color:var(--ink);text-decoration:none}
+.admin-cards>a.stat:hover{border-color:#b9abe8;text-decoration:none}
+.admin-cards>a.stat span{display:block;margin-top:8px;color:var(--purple-dark);font-size:11px;font-weight:750}
+.admin-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:12px}
+.admin-section-heading h2{margin:0 0 4px;font-size:20px}
+.admin-section-heading p{margin:0;color:#667188;font-size:13px}
+.admin-activity-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:14px;padding:13px 2px;border-bottom:1px solid #e9edf3}
+.admin-activity-row:last-child{border-bottom:0}
+.admin-activity-row>div{display:grid;gap:2px;min-width:0}
+.admin-activity-row strong{color:#28344a;font-size:13px}
+.admin-activity-row span,.admin-activity-row time{color:#69758a;font-size:12px;overflow-wrap:anywhere}
+.admin-activity-row .btn{min-height:34px;padding:6px 10px;font-size:12px;white-space:nowrap}
+.manual-entry-panel{max-width:1180px}
+.manual-entry-panel h1{margin-top:0;font-size:clamp(23px,3vw,30px)}
+.manual-column-picker{margin:20px 0;padding:16px;border:1px solid var(--border);border-radius:10px}
+.manual-column-picker legend{padding:0 7px;color:#344057;font-weight:750}
+.manual-column-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 14px}
+.manual-column-grid label{display:flex;align-items:flex-start;gap:8px;margin:0;padding:8px;border-radius:7px;background:#f8f9fc;font-size:12px}
+.manual-column-grid input{min-height:auto;margin-top:3px}
+.manual-column-grid span{min-width:0}
+.manual-column-grid small{color:#727d90;font-size:10px}
+.manual-table-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.manual-table-heading h2{margin:8px 0 2px;font-size:19px}
+.manual-table-heading p{margin:0 0 10px;color:#657187;font-size:12px}
+.manual-entry-status{margin:8px 0;color:#53617a;font-size:12px;font-weight:700}
+.manual-entry-table-scroll{max-height:560px}
+.manual-entry-table{min-width:760px}
+.manual-entry-table input{width:100%;min-width:150px}
+.manual-entry-table td:first-child input{min-width:210px}
+.manual-entry-table .link-button{white-space:nowrap}
+@media(max-width:700px){.admin-section-heading{flex-direction:column}.admin-activity-row{grid-template-columns:minmax(0,1fr) auto;gap:7px 10px}.admin-activity-row time{grid-column:1}.admin-activity-row .btn{grid-column:2;grid-row:1/3}.manual-column-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.manual-table-heading{align-items:flex-start;flex-direction:column}.manual-table-heading .btn{width:100%}}
+@media(max-width:420px){.manual-column-grid{grid-template-columns:1fr}.admin-activity-row{grid-template-columns:1fr}.admin-activity-row time,.admin-activity-row .btn{grid-column:1;grid-row:auto}.admin-activity-row .btn{justify-self:start}}
+
 /* Mobile workflow organization */
 .decision-card{display:grid;gap:5px;margin:12px 0 16px;padding:16px;border:1px solid #c9bfe9;border-radius:10px;background:#fff}.decision-card .decision-label{color:#667188;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}.decision-card strong{color:var(--purple-dark);font-size:18px}.decision-card p{margin:2px 0 0}
 @media(max-width:700px){

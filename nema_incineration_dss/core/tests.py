@@ -560,12 +560,96 @@ class LoginAndNavigationTests(TestCase):
         names = (
             "users", "admin_dashboard", "models", "admin_datasets",
             "admin_reports", "user_activity", "audit_log", "system_settings",
+            "manual_data_entry",
         )
         for name in names:
             with self.subTest(name=name):
                 self.assertEqual(self.client.get(reverse(name)).status_code, 200)
         self.assertContains(
             self.client.get(reverse("admin_dashboard")), "Environmental Officers"
+        )
+        dashboard = self.client.get(reverse("admin_dashboard"))
+        for action in (
+            "manual_data_entry",
+            "user_activity",
+            "audit_log",
+            "system_settings",
+        ):
+            self.assertContains(dashboard, reverse(action))
+        self.assertContains(dashboard, "Recent System Activity")
+
+    def test_admin_dashboard_combines_saved_dataset_and_account_activities(self):
+        Dataset.objects.create(
+            name="activity.csv",
+            uploaded_by=self.officer,
+            row_count=5,
+            column_count=3,
+        )
+        AuditEvent.objects.create(
+            actor=self.admin,
+            action="officer_created",
+            entity_type="User",
+            entity_id=self.officer.id,
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.get(reverse("admin_dashboard"))
+
+        self.assertContains(response, "Dataset added")
+        self.assertContains(response, "Officer created")
+        self.assertContains(response, reverse("admin_datasets"))
+        self.assertContains(response, reverse("audit_log"))
+
+    def test_manual_data_entry_saves_keyed_records_as_workflow_dataset(self):
+        self.client.force_login(self.officer)
+        response = self.client.get(reverse("manual_data_entry"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Add record")
+        self.assertContains(response, "co_a")
+
+        payload = {
+            "columns": ["co_a", "hcl_a"],
+            "row_count": "5",
+        }
+        for row_number in range(5):
+            payload[f"row_{row_number}_record_time"] = (
+                f"2026-12-01T10:{row_number:02d}"
+            )
+            payload[f"row_{row_number}_co_a"] = str(1.0 + row_number)
+            payload[f"row_{row_number}_hcl_a"] = str(2.0 + row_number)
+
+        response = self.client.post(reverse("manual_data_entry"), payload)
+
+        self.assertRedirects(response, reverse("data_preview"))
+        dataset = Dataset.objects.get(uploaded_by=self.officer)
+        self.assertEqual(dataset.name.split("_")[0], "manual")
+        self.assertEqual(dataset.row_count, 5)
+        self.assertEqual(dataset.columns, ["record_time", "co_a", "hcl_a"])
+        self.assertEqual(dataset.preprocessing_summary["entry_method"], "manual")
+        workflow = Workflow.objects.get(user=self.officer)
+        self.assertEqual(workflow.dataset_id, dataset.id)
+        self.assertEqual(workflow.completed_stage, 1)
+        self.assertTrue(AuditEvent.objects.filter(action="dataset_entered_manually").exists())
+
+        self.client.force_login(self.admin)
+        admin_payload = {
+            "columns": ["co_a", "hcl_a"],
+            "row_count": "5",
+        }
+        for row_number in range(5):
+            admin_payload[f"row_{row_number}_record_time"] = (
+                f"2026-12-02T10:{row_number:02d}"
+            )
+            admin_payload[f"row_{row_number}_co_a"] = str(3.0 + row_number)
+            admin_payload[f"row_{row_number}_hcl_a"] = str(4.0 + row_number)
+        response = self.client.post(
+            reverse("manual_data_entry"), admin_payload
+        )
+
+        self.assertRedirects(response, reverse("admin_datasets"))
+        self.assertEqual(
+            Dataset.objects.filter(uploaded_by=self.admin).count(),
+            1,
         )
 
     def test_admin_creation_form_can_only_create_environmental_officers(self):

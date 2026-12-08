@@ -47,6 +47,11 @@ incineration equipment. Uploading the CSV exercises the application's model
 training flow; it does not change or retrain any model until the prediction
 step is submitted.
 
+Environmental Officers and Administrators can also use **Enter Measurements**
+to key in timestamped records. Select at least two configured process
+parameters and enter at least five records; the saved dataset follows the same
+preview, preprocessing, and forecast workflow as an uploaded CSV.
+
 ## Quick start
 
 1. Create and activate a virtual environment.

@@ -1,4 +1,5 @@
 import base64
+import csv
 import io
 import json
 import logging
@@ -24,6 +25,7 @@ from django.core.files.storage import default_storage
 from django.db.models import Count
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 
 from .access import admin_required, officer_required, has_role
 from .forms import (
@@ -628,12 +630,58 @@ def dashboard(request):
         "Upload Dataset", "Data Preview", "Data Preprocessing", "Prediction",
         "Prediction Results", "Visualization", "Report", "History",
     ]
+    recent_activities = []
+    for prediction in predictions.select_related(
+        "model", "dataset"
+    ).order_by("-created_at")[:10]:
+        recent_activities.append({
+            "created_at": prediction.created_at,
+            "title": f"Forecast generated for {prediction.target_column}",
+            "description": prediction.dataset.name,
+            "url": reverse("prediction_view", args=[prediction.id]),
+            "action": "View result",
+        })
+    for dataset in datasets.order_by("-uploaded_at")[:10]:
+        recent_activities.append({
+            "created_at": dataset.uploaded_at,
+            "title": "Dataset added",
+            "description": f"{dataset.name} · {dataset.row_count:,} records",
+            "url": reverse("upload"),
+            "action": "Add data",
+        })
+    for report in reports.order_by("-generated_at")[:10]:
+        recent_activities.append({
+            "created_at": report.generated_at,
+            "title": "Report generated",
+            "description": report.title,
+            "url": reverse("report_preview", args=[report.id]),
+            "action": "View report",
+        })
+    for event in AuditEvent.objects.filter(actor=request.user).order_by("-created_at")[:20]:
+        if event.entity_type in {"Dataset", "Prediction", "Report"}:
+            continue
+        route_name = (
+            "preprocess" if event.entity_type == "ProcessingRun"
+            else "visualize" if event.entity_type == "Visualization"
+            else "history"
+        )
+        recent_activities.append({
+            "created_at": event.created_at,
+            "title": event.action.replace("_", " ").capitalize(),
+            "description": event.entity_type,
+            "url": reverse(route_name),
+            "action": "Continue",
+        })
+    recent_activities.sort(
+        key=lambda activity: activity["created_at"], reverse=True
+    )
     context = {
         "datasets": datasets.count(),
         "predictions": predictions.count(),
         "reports": reports.count(),
         "alerts": predictions.filter(status="Alert").count(),
         "recent": predictions.select_related("model", "dataset").order_by("-created_at")[:5],
+        "recent_activities": recent_activities[:15],
         "latest_prediction": predictions.select_related("model", "dataset").order_by("-created_at").first(),
         "latest_report": reports.order_by("-generated_at").first(),
         "workflow": workflow,
@@ -726,6 +774,149 @@ def upload_dataset(request):
     else:
         form = UploadDatasetForm()
     return render(request, "upload.html", {"form": form})
+
+
+@login_required
+def manual_data_entry(request):
+    if not (
+        has_role(request.user, UserProfile.ROLE_OFFICER)
+        or is_admin(request.user)
+    ):
+        messages.error(request, "You are not authorized to enter dataset measurements.")
+        return redirect("dashboard")
+
+    mapping_file = settings.BASE_DIR / "config" / "column_mapping.json"
+    with mapping_file.open(encoding="utf-8") as source:
+        mapping = json.load(source)
+    process_columns = [
+        {"name": name, "label": metadata.get("label", name)}
+        for name, metadata in mapping.items()
+        if name != "record_time"
+    ]
+    valid_columns = {column["name"] for column in process_columns}
+    submitted_rows = []
+    try:
+        submitted_count = min(max(int(request.POST.get("row_count", "5")), 5), 2000)
+    except (TypeError, ValueError):
+        submitted_count = 5
+    for row_number in range(submitted_count):
+        submitted_row = {
+            "record_time": request.POST.get(
+                f"row_{row_number}_record_time", ""
+            )
+        }
+        for column in valid_columns:
+            submitted_row[column] = request.POST.get(
+                f"row_{row_number}_{column}", ""
+            )
+        submitted_rows.append(submitted_row)
+
+    if request.method == "POST":
+        selected_columns = list(dict.fromkeys(request.POST.getlist("columns")))
+        try:
+            row_count = int(request.POST.get("row_count", "0"))
+            if not 5 <= row_count <= 2000:
+                raise ValueError("Enter between 5 and 2,000 measurement rows.")
+            if len(selected_columns) < 2 or any(
+                column not in valid_columns for column in selected_columns
+            ):
+                raise ValueError("Select at least two valid process measurements.")
+
+            rows = []
+            for row_number in range(row_count):
+                timestamp_value = request.POST.get(
+                    f"row_{row_number}_record_time", ""
+                ).strip()
+                timestamp = pd.to_datetime(timestamp_value, errors="coerce")
+                if pd.isna(timestamp):
+                    raise ValueError(
+                        f"Enter a valid measurement date and time for row {row_number + 1}."
+                    )
+                row = {"record_time": timestamp}
+                for column in selected_columns:
+                    value = request.POST.get(
+                        f"row_{row_number}_{column}", ""
+                    ).strip()
+                    number = finite_number(value)
+                    if number is None:
+                        raise ValueError(
+                            f"Enter a valid numeric value for "
+                            f"{column_display_label(column)} in row {row_number + 1}."
+                        )
+                    row[column] = number
+                rows.append(row)
+
+            dataframe = pd.DataFrame(rows)
+            validate_dataset_columns(dataframe)
+            if settings.VERCEL and not settings.USE_OBJECT_STORAGE:
+                raise OSError(
+                    "Persistent upload storage is not configured. "
+                    "Set up Neon Object Storage for this Vercel deployment."
+                )
+
+            file_name = f"manual_measurements_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            csv_buffer = io.StringIO(newline="")
+            dataframe.to_csv(csv_buffer, index=False, quoting=csv.QUOTE_MINIMAL)
+            dataset = Dataset.objects.create(
+                name=file_name,
+                file=ContentFile(csv_buffer.getvalue().encode("utf-8"), name=file_name),
+                uploaded_by=request.user,
+                row_count=len(dataframe),
+                column_count=len(dataframe.columns),
+                columns=list(dataframe.columns),
+                validation_status="PENDING",
+                preprocessing_summary={"entry_method": "manual"},
+                preview=dataframe.head(8).assign(
+                    record_time=lambda frame: frame["record_time"].map(
+                        lambda value: value.isoformat()
+                    )
+                ).to_dict(orient="records"),
+            )
+            workflow = get_workflow(request.user)
+            workflow.dataset = dataset
+            workflow.processing_run = None
+            workflow.model = None
+            workflow.prediction = None
+            workflow.visualization = None
+            workflow.report = None
+            workflow.selected_target = ""
+            workflow.selected_features = []
+            workflow.completed_stage = 0
+            workflow.visualization_completed = False
+            workflow.save()
+            record_audit(
+                request.user,
+                "dataset_entered_manually",
+                "Dataset",
+                dataset.id,
+                {
+                    "name": dataset.name,
+                    "rows": dataset.row_count,
+                    "columns": dataset.column_count,
+                },
+            )
+            messages.success(
+                request,
+                f"Saved {dataset.row_count} manually entered records. Continue to data preview.",
+            )
+            return redirect(
+                "admin_datasets" if is_admin(request.user) else "data_preview"
+            )
+        except (ValueError, TypeError, OSError) as exc:
+            messages.error(request, str(exc))
+
+    return render(
+        request,
+        "manual_data_entry.html",
+        {
+            "process_columns": process_columns,
+            "selected_columns": request.POST.getlist("columns")
+            if request.method == "POST"
+            else ["co_a", "hcl_a"],
+            "submitted_row_count": request.POST.get("row_count", "5"),
+            "submitted_rows": submitted_rows,
+        },
+    )
 
 
 @officer_required
@@ -1465,6 +1656,66 @@ def admin_dashboard(request):
             storage_bytes += file_field.size if file_field else 0
         except (OSError, ValueError):
             continue
+    activities = []
+    for prediction in Prediction.objects.select_related(
+        "created_by", "dataset"
+    ).order_by("-created_at")[:30]:
+        activities.append({
+            "created_at": prediction.created_at,
+            "title": f"Forecast generated for {prediction.target_column}",
+            "description": (
+                f"{prediction.created_by.username if prediction.created_by else 'Unknown user'} · "
+                f"{prediction.dataset.name}"
+            ),
+            "url": reverse("user_activity"),
+            "action": "View predictions",
+        })
+    for dataset in Dataset.objects.select_related("uploaded_by").order_by("-uploaded_at")[:30]:
+        activities.append({
+            "created_at": dataset.uploaded_at,
+            "title": "Dataset added",
+            "description": (
+                f"{dataset.name} · {dataset.row_count:,} records · "
+                f"{dataset.uploaded_by.username if dataset.uploaded_by else 'Unknown user'}"
+            ),
+            "url": reverse("admin_datasets"),
+            "action": "View datasets",
+        })
+    for model in MLModel.objects.order_by("-created_at")[:30]:
+        activities.append({
+            "created_at": model.created_at,
+            "title": "Model trained",
+            "description": f"{model.name} · {model.get_algorithm_display()}",
+            "url": reverse("models"),
+            "action": "View models",
+        })
+    for report in Report.objects.select_related("generated_by").order_by("-generated_at")[:30]:
+        activities.append({
+            "created_at": report.generated_at,
+            "title": "Report generated",
+            "description": (
+                f"{report.title} · "
+                f"{report.generated_by.username if report.generated_by else 'Unknown user'}"
+            ),
+            "url": reverse("admin_reports"),
+            "action": "View reports",
+        })
+    for event in AuditEvent.objects.select_related("actor").order_by("-created_at")[:30]:
+        if event.entity_type in {"Dataset", "Prediction", "Report"}:
+            continue
+        activities.append({
+            "created_at": event.created_at,
+            "title": event.action.replace("_", " ").capitalize(),
+            "description": (
+                f"{event.actor.username if event.actor else 'System'} · "
+                f"{event.entity_type}"
+                + (f" #{event.entity_id}" if event.entity_id else "")
+            ),
+            "url": reverse("audit_log"),
+            "action": "View audit log",
+        })
+    activities.sort(key=lambda activity: activity["created_at"], reverse=True)
+
     context = {
         "users": User.objects.count(),
         "officers": UserProfile.objects.filter(role=UserProfile.ROLE_OFFICER).count(),
@@ -1473,7 +1724,7 @@ def admin_dashboard(request):
         "reports": Report.objects.count(),
         "active_users": User.objects.filter(is_active=True).count(),
         "last_model": MLModel.objects.order_by("-created_at").first(),
-        "latest_activity": Prediction.objects.select_related("created_by", "dataset").order_by("-created_at").first(),
+        "recent_activities": activities[:20],
         "storage_used_mb": round(storage_bytes / (1024 * 1024), 2),
     }
     return render(request, "admin_dashboard.html", context)

@@ -6,7 +6,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}NEMA Incineration DSS{% endblock %}</title>
-<link rel="stylesheet" href="{% static 'css/app.css' %}?v=20261204-forecast-results">
+<link rel="stylesheet" href="{% static 'css/app.css' %}?v=20261208-admin-manual-entry">
 </head>
 <body>
 {% include "partials/site_nav.html" %}
@@ -22,6 +22,7 @@
       <a href="{% url 'user_activity' %}">♙ User Activity</a>
       <div class="side-section">DATA MANAGEMENT</div>
       <a href="{% url 'admin_datasets' %}">▤ Datasets / Processing History</a>
+      <a href="{% url 'manual_data_entry' %}">✎ Enter Measurements</a>
       <div class="side-section">MACHINE LEARNING</div>
       <a href="{% url 'models' %}">◆ Models / Evaluation</a>
       <a href="{% url 'models' %}">◆ Model Training</a>
@@ -44,6 +45,7 @@
       <div class="side-section">HISTORY</div>
       <a href="{% url 'history' %}">◴ Prediction History</a>
       <a href="{% url 'reports' %}">▧ Reports</a>
+      <a href="{% url 'manual_data_entry' %}">✎ Enter Measurements</a>
     {% endif %}
     <div class="side-section">ACCOUNT</div>
     <a href="{% url 'profile' %}" class="{% if request.resolver_match.url_name == 'profile' %}active{% endif %}">♙ Profile</a>

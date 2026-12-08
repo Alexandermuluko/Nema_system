@@ -14,6 +14,7 @@ urlpatterns = [
     path("logout/", views.logout_view, name="logout"),
     path("profile/", views.profile, name="profile"),
     path("upload/", views.upload_dataset, name="upload"),
+    path("data-entry/", views.manual_data_entry, name="manual_data_entry"),
     path("data-preview/", views.data_preview, name="data_preview"),
     path("preprocess/", views.preprocess, name="preprocess"),
     path("predict/", views.predict_settings, name="predict"),
